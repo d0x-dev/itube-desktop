@@ -18,22 +18,32 @@ function ShortsBadgeIcon({ className = "w-5 h-5" }) {
   );
 }
 
-export default function HomeVideosView({ onSelectVideo, onNavigateToShorts }) {
+export default function HomeVideosView({ onSelectVideo, onSelectShort, onSelectChannel, onNavigateToShorts }) {
   const [videos, setVideos] = useState([]);
   const [shorts, setShorts] = useState([]);
   const [isLoading, setIsLoading] = useState(true);
   const [activeChip, setActiveChip] = useState("All");
 
+  const chipsSliderRef = useRef(null);
   const shortsSliderRef = useRef(null);
 
   const CHIPS = [
-    { label: "All", icon: Compass },
-    { label: "Music", icon: Music },
-    { label: "Marvel", icon: Compass },
-    { label: "The Weeknd", icon: Music },
-    { label: "Gaming", icon: Gamepad2 },
-    { label: "Live", icon: Radio },
-    { label: "Trending", icon: Flame },
+    "All",
+    "Music",
+    "Live",
+    "The Avengers",
+    "Mixes",
+    "Spider-Man",
+    "Gaming",
+    "8K resolution",
+    "The Weeknd",
+    "Indian soap operas",
+    "Indian pop music",
+    "Electropop",
+    "Satire",
+    "Data Structures",
+    "Theatre",
+    "Tamil Cinema",
   ];
 
   useEffect(() => {
@@ -45,18 +55,11 @@ export default function HomeVideosView({ onSelectVideo, onNavigateToShorts }) {
         let regular = [];
         let shortItems = [];
 
-        if (activeChip === "Trending") {
-          const res = await window.api?.feed?.getTrending();
-          if (res?.ok && Array.isArray(res.videos)) {
-            regular = res.videos.filter((v) => !v.isShort);
-            shortItems = res.videos.filter((v) => v.isShort);
-          }
-        } else if (activeChip === "All") {
+        if (activeChip === "All") {
           const res = await window.api?.feed?.getHome();
           if (res?.ok) {
             regular = res.videos || [];
             shortItems = res.shorts || [];
-            // If shorts array was empty, filter any isShort from regular
             if (shortItems.length === 0) {
               shortItems = regular.filter((v) => v.isShort);
               regular = regular.filter((v) => !v.isShort);
@@ -64,7 +67,7 @@ export default function HomeVideosView({ onSelectVideo, onNavigateToShorts }) {
           }
         } else {
           const res = await window.api?.search?.query({
-            query: `${activeChip} videos`,
+            query: activeChip,
             filter: "video",
           });
           if (res?.ok && Array.isArray(res.results)) {
@@ -90,6 +93,13 @@ export default function HomeVideosView({ onSelectVideo, onNavigateToShorts }) {
     };
   }, [activeChip]);
 
+  const slideChips = (direction) => {
+    if (chipsSliderRef.current) {
+      const scrollAmount = direction === "left" ? -350 : 350;
+      chipsSliderRef.current.scrollBy({ left: scrollAmount, behavior: "smooth" });
+    }
+  };
+
   const slideShorts = (direction) => {
     if (shortsSliderRef.current) {
       const scrollAmount = direction === "left" ? -500 : 500;
@@ -101,27 +111,39 @@ export default function HomeVideosView({ onSelectVideo, onNavigateToShorts }) {
   const remainingVideos = videos.slice(4);
 
   return (
-    <div className="flex-1 overflow-y-auto px-8 py-6 custom-scrollbar flex flex-col gap-8">
-      {/* Category Chips Bar */}
-      <div className="flex items-center gap-2.5 overflow-x-auto pb-1 no-scrollbar">
-        {CHIPS.map((chip) => {
-          const Icon = chip.icon;
-          const isActive = activeChip === chip.label;
-          return (
-            <button
-              key={chip.label}
-              onClick={() => setActiveChip(chip.label)}
-              className={`flex items-center gap-2 px-3.5 py-1.5 rounded-lg text-xs font-semibold backdrop-blur-md transition-all whitespace-nowrap ${
-                isActive
-                  ? "bg-white text-black shadow-md"
-                  : "bg-white/10 hover:bg-white/15 text-white/90 border border-white/5"
-              }`}
-            >
-              <Icon size={14} className={isActive ? "text-red-600" : "text-white/60"} />
-              <span>{chip.label}</span>
-            </button>
-          );
-        })}
+    <div className="flex-1 overflow-y-auto px-6 py-4 custom-scrollbar flex flex-col gap-6">
+      {/* Category Chips Bar with Scroll Controls */}
+      <div className="relative flex items-center group/chips">
+        <div
+          ref={chipsSliderRef}
+          className="flex items-center gap-2.5 overflow-x-auto pb-1 no-scrollbar scroll-smooth w-full pr-10"
+        >
+          {CHIPS.map((chip) => {
+            const isActive = activeChip === chip;
+            return (
+              <button
+                key={chip}
+                onClick={() => setActiveChip(chip)}
+                className={`px-3.5 py-1.5 rounded-lg text-xs font-semibold backdrop-blur-md transition-all whitespace-nowrap flex-shrink-0 ${
+                  isActive
+                    ? "bg-white text-black shadow-md font-bold"
+                    : "bg-white/10 hover:bg-white/15 text-white/90 border border-white/5"
+                }`}
+              >
+                <span>{chip}</span>
+              </button>
+            );
+          })}
+        </div>
+
+        {/* Right Arrow Chevron for Chips */}
+        <button
+          onClick={() => slideChips("right")}
+          className="absolute right-0 top-1/2 -translate-y-1/2 w-8 h-8 rounded-full bg-black/80 hover:bg-neutral-800 border border-white/10 shadow-lg flex items-center justify-center text-white/80 hover:text-white transition-all z-10"
+          title="Scroll right"
+        >
+          <ChevronRight size={16} />
+        </button>
       </div>
 
       {isLoading ? (
@@ -149,7 +171,12 @@ export default function HomeVideosView({ onSelectVideo, onNavigateToShorts }) {
           {topVideos.length > 0 && (
             <div className="grid grid-cols-1 sm:grid-cols-2 md:grid-cols-3 lg:grid-cols-4 gap-6">
               {topVideos.map((v) => (
-                <VideoCard key={v.id} video={v} onSelectVideo={onSelectVideo} />
+                <VideoCard
+                  key={v.id}
+                  video={v}
+                  onSelectVideo={onSelectVideo}
+                  onSelectChannel={onSelectChannel}
+                />
               ))}
             </div>
           )}
@@ -191,7 +218,10 @@ export default function HomeVideosView({ onSelectVideo, onNavigateToShorts }) {
                 {shorts.map((s) => (
                   <div
                     key={s.id}
-                    onClick={() => onSelectVideo(s.id)}
+                    onClick={() => {
+                      if (onSelectShort) onSelectShort(s.id, shorts);
+                      else onSelectVideo(s.id);
+                    }}
                     className="w-48 sm:w-52 flex-shrink-0 aspect-[9/16] rounded-2xl overflow-hidden bg-neutral-900 border border-white/5 relative group cursor-pointer shadow-md hover:shadow-2xl transition-all"
                   >
                     {/* Vertical Thumbnail */}
@@ -236,7 +266,12 @@ export default function HomeVideosView({ onSelectVideo, onNavigateToShorts }) {
           {remainingVideos.length > 0 && (
             <div className="grid grid-cols-1 sm:grid-cols-2 md:grid-cols-3 lg:grid-cols-4 gap-6">
               {remainingVideos.map((v) => (
-                <VideoCard key={v.id} video={v} onSelectVideo={onSelectVideo} />
+                <VideoCard
+                  key={v.id}
+                  video={v}
+                  onSelectVideo={onSelectVideo}
+                  onSelectChannel={onSelectChannel}
+                />
               ))}
             </div>
           )}
@@ -246,7 +281,9 @@ export default function HomeVideosView({ onSelectVideo, onNavigateToShorts }) {
   );
 }
 
-function VideoCard({ video, onSelectVideo }) {
+function VideoCard({ video, onSelectVideo, onSelectChannel }) {
+  const isLive = video.isLive || (video.views && video.views.toLowerCase().includes("watching"));
+
   return (
     <div
       onClick={() => onSelectVideo(video.id)}
@@ -265,19 +302,31 @@ function VideoCard({ video, onSelectVideo }) {
           className="w-full h-full object-cover group-hover:scale-105 transition-transform duration-300"
           loading="lazy"
         />
-        {(video.duration > 0 || video.durationText) && (
+        {isLive ? (
+          <span className="absolute bottom-2 right-2 px-2 py-0.5 rounded-md bg-red-600 font-bold text-[10px] text-white flex items-center gap-1 shadow-md">
+            <span className="w-1.5 h-1.5 rounded-full bg-white animate-pulse" />
+            LIVE
+          </span>
+        ) : (video.duration > 0 || video.durationText) ? (
           <span className="absolute bottom-2 right-2 px-2 py-0.5 rounded-md bg-black/80 font-mono text-[11px] font-semibold text-white/95 backdrop-blur-sm">
             {video.durationText ||
               `${Math.floor(video.duration / 60)}:${
                 (video.duration % 60 < 10 ? "0" : "") + (video.duration % 60)
               }`}
           </span>
-        )}
+        ) : null}
       </div>
 
       {/* Video Info */}
       <div className="flex gap-3 px-0.5">
-        <div className="w-9 h-9 rounded-full bg-neutral-800 border border-white/10 overflow-hidden flex items-center justify-center text-xs font-bold text-white flex-shrink-0">
+        <button
+          onClick={(e) => {
+            e.stopPropagation();
+            if (onSelectChannel) onSelectChannel(video.channelId || video.channel);
+          }}
+          className="w-9 h-9 rounded-full bg-neutral-800 border border-white/10 overflow-hidden flex items-center justify-center text-xs font-bold text-white flex-shrink-0 hover:opacity-80 transition-opacity"
+          title={video.channel}
+        >
           {video.avatar ? (
             <img
               src={video.avatar}
@@ -288,12 +337,30 @@ function VideoCard({ video, onSelectVideo }) {
           ) : (
             video.channel?.charAt(0) || "Y"
           )}
-        </div>
+        </button>
         <div className="flex-1 min-w-0">
-          <h3 className="text-sm font-semibold text-white/95 line-clamp-2 leading-snug group-hover:text-red-400 transition-colors">
-            {video.title}
-          </h3>
-          <p className="text-xs text-white/60 truncate mt-1 font-medium">{video.channel}</p>
+          <div className="flex items-start justify-between gap-1">
+            <h3 className="text-sm font-semibold text-white/95 line-clamp-2 leading-snug group-hover:text-red-400 transition-colors">
+              {video.title}
+            </h3>
+            <button
+              onClick={(e) => {
+                e.stopPropagation();
+              }}
+              className="opacity-0 group-hover:opacity-100 p-1 hover:bg-white/10 rounded-full text-white/60 hover:text-white transition-opacity"
+            >
+              <MoreVertical size={14} />
+            </button>
+          </div>
+          <button
+            onClick={(e) => {
+              e.stopPropagation();
+              if (onSelectChannel) onSelectChannel(video.channelId || video.channel);
+            }}
+            className="text-xs text-white/60 truncate mt-1 font-medium hover:text-white transition-colors block text-left"
+          >
+            {video.channel}
+          </button>
           <p className="text-[11px] text-white/40 mt-0.5">
             {video.views && `${video.views}`} {video.uploaded && `• ${video.uploaded}`}
           </p>

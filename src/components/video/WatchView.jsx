@@ -11,7 +11,7 @@ import {
   Check,
 } from "lucide-react";
 
-export default function WatchView({ videoId, onSelectVideo }) {
+export default function WatchView({ videoId, onSelectVideo, onSelectChannel }) {
   const [details, setDetails] = useState(null);
   const [comments, setComments] = useState([]);
   const [loadingComments, setLoadingComments] = useState(true);
@@ -155,17 +155,30 @@ export default function WatchView({ videoId, onSelectVideo }) {
           {/* Channel Row & Action Buttons */}
           <div className="flex flex-wrap items-center justify-between gap-4 pb-4 border-b border-white/10">
             {/* Channel Info */}
-            <div className="flex items-center gap-3.5">
-              <div className="w-11 h-11 rounded-full bg-neutral-800 border border-white/10 flex items-center justify-center font-bold text-sm text-white/90 overflow-hidden flex-shrink-0">
+            <div
+              onClick={() => {
+                if (onSelectChannel && details?.channel) {
+                  onSelectChannel(details.channelId || details.channel);
+                }
+              }}
+              className="flex items-center gap-3.5 cursor-pointer group"
+            >
+              <div className="w-11 h-11 rounded-full bg-neutral-800 border border-white/10 flex items-center justify-center font-bold text-sm text-white/90 overflow-hidden flex-shrink-0 group-hover:scale-105 transition-transform">
                 {details?.channel ? details.channel.charAt(0) : "Y"}
               </div>
               <div className="min-w-0">
-                <h3 className="font-semibold text-white/95 text-base hover:text-white transition-colors cursor-pointer truncate">
+                <h3 className="font-semibold text-white/95 text-base group-hover:text-red-400 transition-colors truncate">
                   {details?.channel || "Channel"}
                 </h3>
                 <p className="text-xs text-white/50">Verified Creator</p>
               </div>
-              <button className="ml-3 px-4 py-1.5 rounded-full bg-white text-black text-xs font-semibold hover:bg-white/90 transition-all flex-shrink-0">
+              <button
+                onClick={(e) => {
+                  e.stopPropagation();
+                  alert("Subscribed to " + (details?.channel || "channel"));
+                }}
+                className="ml-3 px-4 py-1.5 rounded-full bg-white text-black text-xs font-semibold hover:bg-white/90 transition-all flex-shrink-0"
+              >
                 Subscribe
               </button>
             </div>

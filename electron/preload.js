@@ -64,4 +64,13 @@ contextBridge.exposeInMainWorld("api", {
     getSongStream: (videoId) => ipcRenderer.invoke("yt:getSongStream", videoId),
     getLyrics: (videoId, metadata) => ipcRenderer.invoke("yt:getLyrics", videoId, metadata),
   },
+  channel: {
+    getDetails: (params) => ipcRenderer.invoke("channel:getDetails", params),
+  },
+  playlist: {
+    getDetails: (params) => ipcRenderer.invoke("playlist:getDetails", params),
+  },
+  album: {
+    getDetails: (params) => ipcRenderer.invoke("album:getDetails", params),
+  },
 });

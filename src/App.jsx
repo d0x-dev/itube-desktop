@@ -5,7 +5,13 @@ import HomeVideosView from "./components/views/HomeVideosView";
 import WatchView from "./components/video/WatchView";
 import ShortsView from "./components/shorts/ShortsView";
 import SearchVideosView from "./components/views/SearchVideosView";
-import LibraryVideosView from "./components/views/LibraryVideosView";
+import HistoryView from "./components/views/HistoryView";
+import SubscriptionsView from "./components/views/SubscriptionsView";
+import LikedVideosView from "./components/views/LikedVideosView";
+import WatchLaterView from "./components/views/WatchLaterView";
+import ChannelView from "./components/views/ChannelView";
+import PlaylistDetailView from "./components/views/PlaylistDetailView";
+import AlbumDetailView from "./components/views/AlbumDetailView";
 import SettingsVideosView from "./components/views/SettingsVideosView";
 import MusicVideosView from "./components/views/MusicVideosView";
 import { Maximize2, X, Play } from "lucide-react";
@@ -13,7 +19,13 @@ import { Maximize2, X, Play } from "lucide-react";
 export default function App() {
   const [activeView, setActiveView] = useState("videos");
   const [activeVideoId, setActiveVideoId] = useState(null);
-  const [libraryInitialTab, setLibraryInitialTab] = useState("history");
+  const [initialShortId, setInitialShortId] = useState(null);
+  const [selectedChannelId, setSelectedChannelId] = useState(null);
+  const [selectedPlaylistId, setSelectedPlaylistId] = useState(null);
+  const [selectedAlbumId, setSelectedAlbumId] = useState(null);
+  const [searchQuery, setSearchQuery] = useState("");
+  const [isSidebarCollapsed, setIsSidebarCollapsed] = useState(false);
+
   const [userProfile, setUserProfile] = useState({
     isLoggedIn: false,
     name: null,
@@ -44,14 +56,51 @@ export default function App() {
     setMiniPlayerId(null);
   };
 
-  const handleViewChange = (viewId, subTab) => {
+  const handleSelectShort = (shortId) => {
+    setInitialShortId(shortId);
+    setActiveView("shorts");
+    setMiniPlayerId(null);
+  };
+
+  const handleSelectChannel = (channelId) => {
+    setSelectedChannelId(channelId);
+    setActiveView("channel");
+  };
+
+  const handleSelectPlaylist = (playlistId) => {
+    setSelectedPlaylistId(playlistId);
+    setActiveView("playlists");
+  };
+
+  const handleSelectAlbum = (albumId) => {
+    setSelectedAlbumId(albumId);
+    setActiveView("album");
+  };
+
+  const handleSearch = (query) => {
+    setSearchQuery(query);
+    setActiveView("search");
+  };
+
+  const handleViewChange = (viewId, extraData) => {
     // If user was watching a video and leaves watch view, activate mini-player
     if (activeView === "watch" && activeVideoId && viewId !== "watch") {
       setMiniPlayerId(activeVideoId);
     }
-    if (subTab) {
-      setLibraryInitialTab(subTab);
+
+    if (viewId === "channel" && extraData?.channelId) {
+      setSelectedChannelId(extraData.channelId);
     }
+    if (viewId === "playlists" && extraData?.playlistId) {
+      setSelectedPlaylistId(extraData.playlistId);
+    }
+    if (viewId === "album" && extraData?.albumId) {
+      setSelectedAlbumId(extraData.albumId);
+    }
+    if (viewId === "search" && extraData?.searchQuery) {
+      setSearchQuery(extraData.searchQuery);
+    }
+
     setActiveView(viewId);
   };
 
@@ -65,11 +114,13 @@ export default function App() {
 
   return (
     <div className="w-screen h-screen flex flex-col bg-[#08080a] text-white overflow-hidden font-sans select-none">
-      {/* Top Titlebar with Frameless Window Controls */}
+      {/* Top Titlebar with YouTube-styled Search, Controls & Profile */}
       <TitleBar
         userProfile={userProfile}
         onLogin={handleLogin}
         onLogout={handleLogout}
+        onSearch={handleSearch}
+        onToggleSidebar={() => setIsSidebarCollapsed(!isSidebarCollapsed)}
       />
 
       {/* Main Body: Sidebar + Active View */}
@@ -78,12 +129,15 @@ export default function App() {
           activeView={activeView}
           onViewChange={handleViewChange}
           userProfile={userProfile}
+          isCollapsed={isSidebarCollapsed}
         />
 
         <div className="flex-1 flex flex-col overflow-hidden bg-[#0a0a0d] relative">
           {activeView === "videos" && (
             <HomeVideosView
               onSelectVideo={handleSelectVideo}
+              onSelectShort={handleSelectShort}
+              onSelectChannel={handleSelectChannel}
               onNavigateToShorts={() => setActiveView("shorts")}
             />
           )}
@@ -92,19 +146,78 @@ export default function App() {
             <WatchView
               videoId={activeVideoId}
               onSelectVideo={handleSelectVideo}
+              onSelectChannel={handleSelectChannel}
             />
           )}
 
-          {activeView === "shorts" && <ShortsView />}
-
-          {activeView === "search" && (
-            <SearchVideosView onSelectVideo={handleSelectVideo} />
+          {activeView === "shorts" && (
+            <ShortsView
+              initialShortId={initialShortId}
+              onSelectChannel={handleSelectChannel}
+            />
           )}
 
-          {activeView === "library" && (
-            <LibraryVideosView
+          {activeView === "history" && (
+            <HistoryView
               onSelectVideo={handleSelectVideo}
-              initialTab={libraryInitialTab}
+              onSelectChannel={handleSelectChannel}
+            />
+          )}
+
+          {activeView === "subscriptions" && (
+            <SubscriptionsView
+              onSelectVideo={handleSelectVideo}
+              onSelectChannel={handleSelectChannel}
+              userProfile={userProfile}
+            />
+          )}
+
+          {activeView === "liked" && (
+            <LikedVideosView
+              onSelectVideo={handleSelectVideo}
+              onSelectChannel={handleSelectChannel}
+              userProfile={userProfile}
+            />
+          )}
+
+          {activeView === "watchlater" && (
+            <WatchLaterView
+              onSelectVideo={handleSelectVideo}
+              onSelectChannel={handleSelectChannel}
+              userProfile={userProfile}
+            />
+          )}
+
+          {activeView === "channel" && (
+            <ChannelView
+              channelId={selectedChannelId || "UCvC4D8onUfXzvjTOM-dBfEA"}
+              onSelectVideo={handleSelectVideo}
+              onSelectShort={handleSelectShort}
+              onSelectPlaylist={handleSelectPlaylist}
+            />
+          )}
+
+          {activeView === "playlists" && (
+            <PlaylistDetailView
+              playlistId={selectedPlaylistId || "PLMC9KNkIncKtPzgY-5rmhvj7fax8fdxoj"}
+              onSelectVideo={handleSelectVideo}
+              onSelectChannel={handleSelectChannel}
+            />
+          )}
+
+          {activeView === "album" && (
+            <AlbumDetailView
+              albumId={selectedAlbumId}
+              onSelectVideo={handleSelectVideo}
+              onSelectChannel={handleSelectChannel}
+            />
+          )}
+
+          {activeView === "search" && (
+            <SearchVideosView
+              initialQuery={searchQuery}
+              onSelectVideo={handleSelectVideo}
+              onSelectChannel={handleSelectChannel}
             />
           )}
 

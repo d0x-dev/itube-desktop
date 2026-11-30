@@ -11,9 +11,22 @@ import {
   Music2,
 } from "lucide-react";
 
-export default function ShortsView() {
-  const [shorts, setShorts] = useState([]);
-  const [currentIndex, setCurrentIndex] = useState(0);
+export default function ShortsView({ initialShortId, initialShorts = [] }) {
+  const [shorts, setShorts] = useState(() => {
+    if (initialShortId) {
+      const found = initialShorts.find((s) => s.id === initialShortId);
+      if (found) return initialShorts;
+      return [{ id: initialShortId, title: "Shorts Video" }, ...initialShorts];
+    }
+    return initialShorts;
+  });
+  const [currentIndex, setCurrentIndex] = useState(() => {
+    if (initialShortId && initialShorts.length) {
+      const idx = initialShorts.findIndex((s) => s.id === initialShortId);
+      return idx >= 0 ? idx : 0;
+    }
+    return 0;
+  });
   const [isMuted, setIsMuted] = useState(false);
   const [isPlaying, setIsPlaying] = useState(true);
   const [streamUrl, setStreamUrl] = useState(null);
@@ -28,13 +41,34 @@ export default function ShortsView() {
     let isMounted = true;
     window.api?.shorts?.getFeed().then((res) => {
       if (isMounted && res?.ok && res.shorts?.length) {
-        setShorts(res.shorts);
+        setShorts((prev) => {
+          if (initialShortId) {
+            const activeItem = prev.find((s) => s.id === initialShortId) || { id: initialShortId, title: "Shorts Video" };
+            return [activeItem, ...res.shorts.filter((s) => s.id !== initialShortId)];
+          }
+          return res.shorts;
+        });
       }
     });
     return () => {
       isMounted = false;
     };
-  }, []);
+  }, [initialShortId]);
+
+  useEffect(() => {
+    if (initialShortId) {
+      setShorts((prev) => {
+        const idx = prev.findIndex((s) => s.id === initialShortId);
+        if (idx >= 0) {
+          setCurrentIndex(idx);
+          return prev;
+        } else {
+          setCurrentIndex(0);
+          return [{ id: initialShortId, title: "Shorts Video" }, ...prev];
+        }
+      });
+    }
+  }, [initialShortId]);
 
   const currentShort = shorts[currentIndex] || null;
 

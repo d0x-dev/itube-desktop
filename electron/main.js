@@ -548,18 +548,26 @@ function parseAnyVideo(item) {
     };
   }
 
-  // 2. Modern LockupView (Home feed & Liked videos)
-  if (item.type === "LockupView" && item.content_id) {
+  // 2. Modern LockupView / LockupViewModel (Home feed, Playlists & Liked videos)
+  if ((item.type === "LockupView" || item.type === "LockupViewModel" || (typeof item.type === "string" && item.type.includes("Lockup"))) && item.content_id) {
     const id = item.content_id;
-    const title = item.metadata?.title?.text || "";
-    const parts = item.metadata?.metadata?.metadata_rows?.[0]?.metadata_parts || [];
-    const channel = parts[0]?.text?.text || "";
-    const channelId = parts[0]?.text?.endpoint?.payload?.browseId || "";
-    const views = parts[1]?.text?.text ? `${parts[1].text.text} views` : "";
-    const uploaded = parts[2]?.text?.text || "";
+    const title = item.metadata?.title?.text || item.metadata?.title?.toString() || "";
+    const rows = item.metadata?.metadata?.metadata_rows || [];
+    const parts0 = rows[0]?.metadata_parts || [];
+    const parts1 = rows[1]?.metadata_parts || [];
+    const channel = parts0[0]?.text?.text || parts0[0]?.text?.toString() || "";
+    const channelId = parts0[0]?.text?.endpoint?.payload?.browseId || "";
+    const views = parts1[0]?.text?.text ? `${parts1[0].text.text} views` : (parts0[1]?.text?.text || "");
+    const uploaded = parts1[1]?.text?.text || parts0[2]?.text?.text || "";
     const thumb = item.content_image?.image?.[0]?.url || cleanThumbnail(id);
-    const avatar = item.metadata?.image?.image?.[0]?.url || null;
-    const durText = item.content_image?.overlays?.[0]?.badges?.[0]?.text || "";
+    const avatar = item.metadata?.image?.avatar?.image?.[0]?.url || item.metadata?.image?.image?.[0]?.url || null;
+    let durText = "";
+    for (const ov of item.content_image?.overlays || []) {
+      for (const b of ov.badges || []) {
+        if (b.text) { durText = b.text; break; }
+      }
+      if (durText) break;
+    }
     const rawDur = parseDurationSec(durText);
     return {
       id,
@@ -1384,6 +1392,153 @@ function registerIpcHandlers() {
       return { ok: true, channels };
     } catch (err) {
       return { ok: false, channels: [] };
+    }
+  });
+
+  // Channel Details (Banner, Avatar, Header, Videos, Shorts, Playlists)
+  ipcMain.handle("channel:getDetails", async (_event, { channelId }) => {
+    try {
+      if (!channelId) return { ok: false, error: "Missing channelId" };
+      const client = await getYT();
+      const ch = await client.getChannel(channelId);
+      const title = ch.header?.content?.title?.text || ch.header?.content?.title?.toString() || ch.metadata?.title || "Channel";
+      const description = ch.metadata?.description || "";
+      const banner = ch.header?.content?.banner?.image?.[0]?.url || null;
+      const avatar = ch.header?.content?.image?.avatar?.image?.[0]?.url || ch.metadata?.avatar?.[0]?.url || null;
+      
+      const rows = ch.header?.content?.metadata?.metadata_rows || [];
+      let handle = ch.metadata?.vanity_channel_url?.replace("http://www.youtube.com/", "")?.replace("https://www.youtube.com/", "") || "";
+      let subscribers = "";
+      let videoCount = "";
+      for (const r of rows) {
+        for (const p of r.metadata_parts || []) {
+          const txt = p.text?.text || p.text?.toString() || "";
+          if (txt.startsWith("@")) handle = txt;
+          else if (txt.toLowerCase().includes("sub")) subscribers = txt;
+          else if (txt.toLowerCase().includes("video")) videoCount = txt;
+        }
+      }
+
+      let videos = [];
+      try {
+        const vRes = await ch.getVideos();
+        videos = (vRes.videos || []).map(parseAnyVideo).filter(Boolean);
+      } catch (e) {
+        logToFile("Error getting channel videos:", e.message);
+      }
+
+      let shorts = [];
+      try {
+        const sRes = await ch.getShorts();
+        shorts = (sRes.videos || []).map(parseAnyVideo).filter(Boolean);
+      } catch (e) {}
+
+      let playlists = [];
+      try {
+        const pRes = await ch.getPlaylists();
+        for (const pl of pRes.playlists || []) {
+          playlists.push({
+            id: pl.id,
+            title: pl.title?.text || pl.title?.toString() || "Playlist",
+            thumbnail: pl.thumbnails?.[0]?.url || (pl.thumbnail_renderer?.image?.[0]?.url) || null,
+            videoCount: pl.video_count?.text || pl.video_count?.toString() || "",
+          });
+        }
+      } catch (e) {}
+
+      return {
+        ok: true,
+        channel: {
+          id: channelId,
+          title,
+          handle,
+          description,
+          banner,
+          avatar,
+          subscribers,
+          videoCount,
+          videos,
+          shorts,
+          playlists,
+        },
+      };
+    } catch (err) {
+      logToFile("Channel getDetails error:", err.message);
+      return { ok: false, error: err.message };
+    }
+  });
+
+  // Playlist Details
+  ipcMain.handle("playlist:getDetails", async (_event, { playlistId }) => {
+    try {
+      if (!playlistId) return { ok: false, error: "Missing playlistId" };
+      const client = await getYT();
+      const pl = await client.getPlaylist(playlistId);
+      const videos = (pl.videos || []).map(parseAnyVideo).filter(Boolean);
+      const firstThumb = videos[0]?.thumbnail || null;
+      return {
+        ok: true,
+        playlist: {
+          id: playlistId,
+          title: pl.info?.title || "Playlist",
+          description: pl.info?.description || "",
+          author: pl.info?.author?.name || "YouTube",
+          authorId: pl.info?.author?.id || "",
+          thumbnail: pl.info?.thumbnails?.[0]?.url || firstThumb,
+          totalVideos: pl.info?.total_items || videos.length,
+          lastUpdated: pl.info?.last_updated || "",
+          views: pl.info?.views || "",
+          videos,
+        },
+      };
+    } catch (err) {
+      logToFile("Playlist getDetails error:", err.message);
+      return { ok: false, error: err.message };
+    }
+  });
+
+  // Album Details
+  ipcMain.handle("album:getDetails", async (_event, { albumId }) => {
+    try {
+      if (!albumId) return { ok: false, error: "Missing albumId" };
+      const client = await getYT();
+      let albumData = null;
+      try {
+        albumData = await client.music.getAlbum(albumId);
+      } catch (e) {
+        albumData = await client.getPlaylist(albumId);
+      }
+      const title = albumData.header?.title?.text || albumData.info?.title || "Album";
+      const artist = albumData.header?.author?.name || albumData.header?.strapline_text_one?.text || albumData.info?.author?.name || "";
+      const year = albumData.header?.year?.text || albumData.header?.subtitle?.text || "";
+      const thumbnail = albumData.header?.thumbnails?.[0]?.url || albumData.info?.thumbnails?.[0]?.url || null;
+      const tracks = (albumData.contents || albumData.videos || []).map((t, idx) => {
+        const parsed = parseAnyVideo(t);
+        return {
+          id: parsed?.id || t.id,
+          index: idx + 1,
+          title: parsed?.title || t.title?.text || t.title?.toString() || "Track",
+          artist: parsed?.channel || artist,
+          duration: parsed?.duration || 0,
+          durationText: parsed?.durationText || "",
+          thumbnail: parsed?.thumbnail || thumbnail,
+        };
+      }).filter((t) => Boolean(t.id));
+
+      return {
+        ok: true,
+        album: {
+          id: albumId,
+          title,
+          artist,
+          year,
+          thumbnail,
+          tracks,
+        },
+      };
+    } catch (err) {
+      logToFile("Album getDetails error:", err.message);
+      return { ok: false, error: err.message };
     }
   });
 

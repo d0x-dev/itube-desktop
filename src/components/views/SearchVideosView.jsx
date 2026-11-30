@@ -1,13 +1,24 @@
 import React, { useState, useEffect } from "react";
 import { Search, Film, User, ListMusic, Play } from "lucide-react";
 
-export default function SearchVideosView({ initialQuery = "", onSelectVideo }) {
+export default function SearchVideosView({
+  initialQuery = "",
+  onSelectVideo,
+  onSelectChannel,
+}) {
   const [query, setQuery] = useState(initialQuery);
   const [filter, setFilter] = useState("all");
   const [suggestions, setSuggestions] = useState([]);
   const [results, setResults] = useState([]);
   const [isLoading, setIsLoading] = useState(false);
   const [showSuggestions, setShowSuggestions] = useState(false);
+
+  useEffect(() => {
+    if (initialQuery) {
+      setQuery(initialQuery);
+      handleSearch(initialQuery);
+    }
+  }, [initialQuery]);
 
   const FILTERS = [
     { id: "all", label: "All" },
@@ -138,6 +149,7 @@ export default function SearchVideosView({ initialQuery = "", onSelectVideo }) {
               return (
                 <div
                   key={idx}
+                  onClick={() => onSelectChannel && onSelectChannel(item.id || item.title)}
                   className="flex items-center gap-6 p-4 rounded-2xl bg-white/5 hover:bg-white/10 border border-white/5 transition-all cursor-pointer"
                 >
                   <div className="w-20 h-20 rounded-full bg-neutral-800 overflow-hidden flex items-center justify-center font-bold text-xl text-white flex-shrink-0">

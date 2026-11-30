@@ -26,7 +26,12 @@ function ShortsSvgIcon({ active, className = "w-5 h-5" }) {
   );
 }
 
-export default function SidebarNav({ activeView, onViewChange, userProfile }) {
+export default function SidebarNav({
+  activeView,
+  onViewChange,
+  userProfile,
+  isCollapsed = false,
+}) {
   const [channels, setChannels] = useState([]);
   const [showAllSubs, setShowAllSubs] = useState(false);
 
@@ -43,6 +48,64 @@ export default function SidebarNav({ activeView, onViewChange, userProfile }) {
   }, [userProfile?.isLoggedIn]);
 
   const displayedChannels = showAllSubs ? channels : channels.slice(0, 7);
+
+  if (isCollapsed) {
+    return (
+      <div className="w-18 h-full bg-[#0b0b0e] border-r border-white/5 flex flex-col items-center py-3 select-none flex-shrink-0 text-white z-20 gap-3">
+        <button
+          onClick={() => onViewChange("videos")}
+          className={`flex flex-col items-center justify-center gap-1.5 w-16 py-3 rounded-xl transition-all ${
+            activeView === "videos"
+              ? "bg-white/15 text-white font-semibold"
+              : "text-white/70 hover:text-white hover:bg-white/5"
+          }`}
+          title="Home"
+        >
+          <Home size={22} />
+          <span className="text-[10px] tracking-tight">Home</span>
+        </button>
+
+        <button
+          onClick={() => onViewChange("shorts")}
+          className={`flex flex-col items-center justify-center gap-1.5 w-16 py-3 rounded-xl transition-all ${
+            activeView === "shorts"
+              ? "bg-white/15 text-white font-semibold"
+              : "text-white/70 hover:text-white hover:bg-white/5"
+          }`}
+          title="Shorts"
+        >
+          <ShortsSvgIcon active={activeView === "shorts"} className="w-5 h-5" />
+          <span className="text-[10px] tracking-tight">Shorts</span>
+        </button>
+
+        <button
+          onClick={() => onViewChange("subscriptions")}
+          className={`flex flex-col items-center justify-center gap-1.5 w-16 py-3 rounded-xl transition-all ${
+            activeView === "subscriptions"
+              ? "bg-white/15 text-white font-semibold"
+              : "text-white/70 hover:text-white hover:bg-white/5"
+          }`}
+          title="Subscriptions"
+        >
+          <History size={20} />
+          <span className="text-[10px] tracking-tight">Subs</span>
+        </button>
+
+        <button
+          onClick={() => onViewChange("history")}
+          className={`flex flex-col items-center justify-center gap-1.5 w-16 py-3 rounded-xl transition-all ${
+            activeView === "history" || activeView === "liked" || activeView === "watchlater"
+              ? "bg-white/15 text-white font-semibold"
+              : "text-white/70 hover:text-white hover:bg-white/5"
+          }`}
+          title="You"
+        >
+          <UserSquare size={20} />
+          <span className="text-[10px] tracking-tight">You</span>
+        </button>
+      </div>
+    );
+  }
 
   return (
     <div className="w-60 h-full bg-[#0b0b0e] border-r border-white/5 flex flex-col justify-between select-none flex-shrink-0 text-white z-20">
@@ -102,8 +165,10 @@ export default function SidebarNav({ activeView, onViewChange, userProfile }) {
         {/* Subscriptions Section */}
         <div className="flex flex-col gap-0.5">
           <button
-            onClick={() => onViewChange("library", "subscriptions")}
-            className="flex items-center justify-between px-3 py-2 text-sm font-bold text-white hover:text-white/80 transition-colors w-full text-left group"
+            onClick={() => onViewChange("subscriptions")}
+            className={`flex items-center justify-between px-3 py-2 text-sm font-bold transition-colors w-full text-left group ${
+              activeView === "subscriptions" ? "text-white" : "text-white/90 hover:text-white"
+            }`}
           >
             <div className="flex items-center gap-1.5">
               <span>Subscriptions</span>
@@ -120,7 +185,7 @@ export default function SidebarNav({ activeView, onViewChange, userProfile }) {
               {displayedChannels.map((ch) => (
                 <button
                   key={ch.id || ch.title}
-                  onClick={() => onViewChange("search", null, { searchQuery: ch.title })}
+                  onClick={() => onViewChange("channel", { channelId: ch.id, channelTitle: ch.title })}
                   className="flex items-center gap-3 px-3 py-2 rounded-xl text-xs font-medium text-white/80 hover:text-white hover:bg-white/5 transition-all group w-full text-left"
                 >
                   <div className="w-6 h-6 rounded-full overflow-hidden bg-neutral-800 flex-shrink-0 flex items-center justify-center text-[10px] font-bold text-white border border-white/10">
@@ -162,7 +227,7 @@ export default function SidebarNav({ activeView, onViewChange, userProfile }) {
         {/* You Section */}
         <div className="flex flex-col gap-0.5">
           <button
-            onClick={() => onViewChange("library", "history")}
+            onClick={() => onViewChange("history")}
             className="flex items-center justify-between px-3 py-2 text-sm font-bold text-white hover:text-white/80 transition-colors w-full text-left group"
           >
             <div className="flex items-center gap-1.5">
@@ -180,43 +245,55 @@ export default function SidebarNav({ activeView, onViewChange, userProfile }) {
           </button>
 
           <button
-            onClick={() => onViewChange("library", "history")}
+            onClick={() => onViewChange("history")}
             className={`flex items-center gap-4 px-3 py-2 rounded-xl text-xs font-medium transition-all group w-full text-left ${
-              activeView === "library"
-                ? "bg-white/10 text-white font-semibold"
+              activeView === "history"
+                ? "bg-white/15 text-white font-semibold"
                 : "text-white/80 hover:text-white hover:bg-white/5"
             }`}
           >
-            <History size={18} className="text-white/70 group-hover:text-white" />
+            <History size={18} className={activeView === "history" ? "text-white" : "text-white/70 group-hover:text-white"} />
             <span className="truncate">History</span>
           </button>
 
           <button
-            onClick={() => onViewChange("library", "channels")}
-            className="flex items-center gap-4 px-3 py-2 rounded-xl text-xs font-medium text-white/80 hover:text-white hover:bg-white/5 transition-all group w-full text-left"
+            onClick={() => onViewChange("playlists")}
+            className={`flex items-center gap-4 px-3 py-2 rounded-xl text-xs font-medium transition-all group w-full text-left ${
+              activeView === "playlists"
+                ? "bg-white/15 text-white font-semibold"
+                : "text-white/80 hover:text-white hover:bg-white/5"
+            }`}
           >
-            <ListVideo size={18} className="text-white/70 group-hover:text-white" />
+            <ListVideo size={18} className={activeView === "playlists" ? "text-white" : "text-white/70 group-hover:text-white"} />
             <span className="truncate">Playlists</span>
           </button>
 
           <button
-            onClick={() => onViewChange("library", "watchlater")}
-            className="flex items-center gap-4 px-3 py-2 rounded-xl text-xs font-medium text-white/80 hover:text-white hover:bg-white/5 transition-all group w-full text-left"
+            onClick={() => onViewChange("watchlater")}
+            className={`flex items-center gap-4 px-3 py-2 rounded-xl text-xs font-medium transition-all group w-full text-left ${
+              activeView === "watchlater"
+                ? "bg-white/15 text-white font-semibold"
+                : "text-white/80 hover:text-white hover:bg-white/5"
+            }`}
           >
-            <Clock size={18} className="text-white/70 group-hover:text-white" />
+            <Clock size={18} className={activeView === "watchlater" ? "text-white" : "text-white/70 group-hover:text-white"} />
             <span className="truncate">Watch Later</span>
           </button>
 
           <button
-            onClick={() => onViewChange("library", "liked")}
-            className="flex items-center gap-4 px-3 py-2 rounded-xl text-xs font-medium text-white/80 hover:text-white hover:bg-white/5 transition-all group w-full text-left"
+            onClick={() => onViewChange("liked")}
+            className={`flex items-center gap-4 px-3 py-2 rounded-xl text-xs font-medium transition-all group w-full text-left ${
+              activeView === "liked"
+                ? "bg-white/15 text-white font-semibold"
+                : "text-white/80 hover:text-white hover:bg-white/5"
+            }`}
           >
-            <ThumbsUp size={18} className="text-white/70 group-hover:text-white" />
+            <ThumbsUp size={18} className={activeView === "liked" ? "text-white" : "text-white/70 group-hover:text-white"} />
             <span className="truncate">Liked videos</span>
           </button>
 
           <button
-            onClick={() => onViewChange("library", "history")}
+            onClick={() => onViewChange("history")}
             className="flex items-center gap-4 px-3 py-2 rounded-xl text-xs font-medium text-white/80 hover:text-white hover:bg-white/5 transition-all group w-full text-left"
           >
             <Download size={18} className="text-white/70 group-hover:text-white" />
