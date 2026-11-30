@@ -1034,6 +1034,7 @@ function registerIpcHandlers() {
     try {
       const client = await getYT();
       let videos = [];
+      let shorts = [];
 
       // Direct authenticated YouTube Home feed
       if (userProfile.isLoggedIn) {
@@ -1041,11 +1042,18 @@ function registerIpcHandlers() {
           const home = await client.getHomeFeed();
           for (const item of home.videos || []) {
             const parsed = parseAnyVideo(item);
-            if (parsed && parsed.id && !videos.some((v) => v.id === parsed.id)) {
-              videos.push(parsed);
+            if (!parsed || !parsed.id) continue;
+            if (parsed.isShort) {
+              if (!shorts.some((s) => s.id === parsed.id)) {
+                shorts.push(parsed);
+              }
+            } else {
+              if (!videos.some((v) => v.id === parsed.id)) {
+                videos.push(parsed);
+              }
             }
           }
-          logToFile(`Loaded ${videos.length} direct personalized YouTube home videos`);
+          logToFile(`Loaded ${videos.length} direct personalized YouTube home videos and ${shorts.length} shorts`);
         } catch (err) {
           logToFile("Error fetching authenticated home feed:", err.message);
         }
@@ -1059,8 +1067,12 @@ function registerIpcHandlers() {
             const res = await client.search(q, { type: "video" });
             for (const v of res.videos || []) {
               const parsed = parseAnyVideo(v);
-              if (parsed && parsed.id && !videos.some((existing) => existing.id === parsed.id)) {
-                videos.push(parsed);
+              if (parsed && parsed.id) {
+                if (parsed.isShort) {
+                  if (!shorts.some((s) => s.id === parsed.id)) shorts.push(parsed);
+                } else {
+                  if (!videos.some((existing) => existing.id === parsed.id)) videos.push(parsed);
+                }
               }
             }
             if (videos.length >= 24) break;
@@ -1068,10 +1080,31 @@ function registerIpcHandlers() {
         }
       }
 
-      return { ok: true, videos };
+      // If shorts are empty or few, supplement with trending shorts
+      if (shorts.length < 6) {
+        try {
+          const hashtag = await client.getHashtag("shorts");
+          for (const item of hashtag.videos || []) {
+            if (item.id && !shorts.some((s) => s.id === item.id)) {
+              shorts.push({
+                id: item.id,
+                title: item.title?.toString() || "Short Video",
+                channel: item.author?.name || "",
+                channelAvatar: item.author?.thumbnails?.[0]?.url || null,
+                thumbnail: cleanThumbnail(item.id, item.thumbnails?.[0]?.url),
+                views: item.short_view_count?.toString() || item.views?.toString() || "",
+                isShort: true,
+              });
+              if (shorts.length >= 18) break;
+            }
+          }
+        } catch (e) {}
+      }
+
+      return { ok: true, videos, shorts };
     } catch (err) {
       logToFile("Error getting home feed:", err.message);
-      return { ok: false, videos: [], error: err.message };
+      return { ok: false, videos: [], shorts: [], error: err.message };
     }
   });
 

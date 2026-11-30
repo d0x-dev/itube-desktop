@@ -13,6 +13,7 @@ import { Maximize2, X, Play } from "lucide-react";
 export default function App() {
   const [activeView, setActiveView] = useState("videos");
   const [activeVideoId, setActiveVideoId] = useState(null);
+  const [libraryInitialTab, setLibraryInitialTab] = useState("history");
   const [userProfile, setUserProfile] = useState({
     isLoggedIn: false,
     name: null,
@@ -43,10 +44,13 @@ export default function App() {
     setMiniPlayerId(null);
   };
 
-  const handleViewChange = (viewId) => {
+  const handleViewChange = (viewId, subTab) => {
     // If user was watching a video and leaves watch view, activate mini-player
     if (activeView === "watch" && activeVideoId && viewId !== "watch") {
       setMiniPlayerId(activeVideoId);
+    }
+    if (subTab) {
+      setLibraryInitialTab(subTab);
     }
     setActiveView(viewId);
   };
@@ -70,11 +74,18 @@ export default function App() {
 
       {/* Main Body: Sidebar + Active View */}
       <div className="flex-1 flex overflow-hidden relative">
-        <SidebarNav activeView={activeView} onViewChange={handleViewChange} />
+        <SidebarNav
+          activeView={activeView}
+          onViewChange={handleViewChange}
+          userProfile={userProfile}
+        />
 
         <div className="flex-1 flex flex-col overflow-hidden bg-[#0a0a0d] relative">
           {activeView === "videos" && (
-            <HomeVideosView onSelectVideo={handleSelectVideo} />
+            <HomeVideosView
+              onSelectVideo={handleSelectVideo}
+              onNavigateToShorts={() => setActiveView("shorts")}
+            />
           )}
 
           {activeView === "watch" && activeVideoId && (
@@ -91,7 +102,10 @@ export default function App() {
           )}
 
           {activeView === "library" && (
-            <LibraryVideosView onSelectVideo={handleSelectVideo} />
+            <LibraryVideosView
+              onSelectVideo={handleSelectVideo}
+              initialTab={libraryInitialTab}
+            />
           )}
 
           {activeView === "music" && (

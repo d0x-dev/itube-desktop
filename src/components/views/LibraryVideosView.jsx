@@ -1,14 +1,20 @@
 import React, { useState, useEffect } from "react";
 import { History, ThumbsUp, Clock, Bell, Users, Trash2 } from "lucide-react";
 
-export default function LibraryVideosView({ onSelectVideo }) {
-  const [activeTab, setActiveTab] = useState("history");
+export default function LibraryVideosView({ onSelectVideo, initialTab = "history" }) {
+  const [activeTab, setActiveTab] = useState(initialTab);
   const [history, setHistory] = useState([]);
   const [liked, setLiked] = useState([]);
   const [watchLater, setWatchLater] = useState([]);
   const [subscriptions, setSubscriptions] = useState([]);
   const [channels, setChannels] = useState([]);
   const [isLoading, setIsLoading] = useState(true);
+
+  useEffect(() => {
+    if (initialTab) {
+      setActiveTab(initialTab);
+    }
+  }, [initialTab]);
 
   useEffect(() => {
     loadTabContent();
