@@ -117,10 +117,12 @@ export default function HomeVideosView({ onSelectVideo }) {
                   className="w-full h-full object-cover group-hover:scale-105 transition-transform duration-300"
                   loading="lazy"
                 />
-                {v.duration > 0 && (
+                {(v.duration > 0 || v.durationText) && (
                   <span className="absolute bottom-2 right-2 px-2 py-0.5 rounded-md bg-black/80 font-mono text-[11px] font-semibold text-white/95 backdrop-blur-sm">
-                    {Math.floor(v.duration / 60)}:
-                    {(v.duration % 60 < 10 ? "0" : "") + (v.duration % 60)}
+                    {v.durationText ||
+                      `${Math.floor(v.duration / 60)}:${
+                        (v.duration % 60 < 10 ? "0" : "") + (v.duration % 60)
+                      }`}
                   </span>
                 )}
                 {v.isShort && (

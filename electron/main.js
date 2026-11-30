@@ -513,6 +513,81 @@ function cleanThumbnail(id, customUrl) {
   return id ? `https://i.ytimg.com/vi/${id}/hqdefault.jpg` : null;
 }
 
+function parseAnyVideo(item) {
+  if (!item) return null;
+
+  // 1. Classic Video / CompactVideo
+  if (item.id && (item.title || item.title?.text)) {
+    const rawDur = item.duration?.seconds || parseDurationSec(item.length_text?.toString() || item.duration?.text);
+    return {
+      id: item.id,
+      title: item.title?.text || item.title?.toString() || "",
+      channel: item.author?.name || item.author?.text || item.short_byline_text?.toString() || "",
+      channelId: item.author?.id || "",
+      thumbnail: cleanThumbnail(item.id, item.thumbnails?.[0]?.url || item.thumbnail?.[0]?.url),
+      avatar: item.author?.thumbnails?.[0]?.url || null,
+      duration: rawDur,
+      durationText: item.duration?.text || "",
+      views: item.short_view_count?.text || item.short_view_count?.toString() || item.views?.text || "",
+      uploaded: item.published?.text || item.published?.toString() || "",
+      isShort: Boolean(rawDur && rawDur <= 60),
+    };
+  }
+
+  // 2. Modern LockupView (Home feed & Liked videos)
+  if (item.type === "LockupView" && item.content_id) {
+    const id = item.content_id;
+    const title = item.metadata?.title?.text || "";
+    const parts = item.metadata?.metadata?.metadata_rows?.[0]?.metadata_parts || [];
+    const channel = parts[0]?.text?.text || "";
+    const channelId = parts[0]?.text?.endpoint?.payload?.browseId || "";
+    const views = parts[1]?.text?.text ? `${parts[1].text.text} views` : "";
+    const uploaded = parts[2]?.text?.text || "";
+    const thumb = item.content_image?.image?.[0]?.url || cleanThumbnail(id);
+    const avatar = item.metadata?.image?.image?.[0]?.url || null;
+    const durText = item.content_image?.overlays?.[0]?.badges?.[0]?.text || "";
+    const rawDur = parseDurationSec(durText);
+    return {
+      id,
+      title,
+      channel,
+      channelId,
+      thumbnail: cleanThumbnail(id, thumb),
+      avatar,
+      duration: rawDur,
+      durationText: durText,
+      views,
+      uploaded,
+      isShort: Boolean(rawDur && rawDur <= 60),
+    };
+  }
+
+  // 3. ShortsLockupView
+  if (item.type === "ShortsLockupView") {
+    const id = item.entity_id
+      ? item.entity_id.replace("shorts-shelf-item-", "")
+      : item.on_tap_endpoint?.payload?.videoId || "";
+    if (id) {
+      const title =
+        item.overlay_metadata?.primary_text?.text ||
+        item.accessibility_text?.split(",")?.[0] ||
+        "Short Video";
+      const views = item.overlay_metadata?.secondary_text?.text || "";
+      const thumb = item.thumbnail_view_model?.image?.[0]?.url || cleanThumbnail(id);
+      return {
+        id,
+        title,
+        channel: "",
+        thumbnail: cleanThumbnail(id, thumb),
+        views,
+        isShort: true,
+      };
+    }
+  }
+
+  return null;
+}
+
 // ── IPC Handlers ─────────────────────────────────────────────────────────
 
 function registerIpcHandlers() {
@@ -784,27 +859,20 @@ function registerIpcHandlers() {
       const client = await getYT();
       let videos = [];
 
-      // Try getHomeFeed if user is logged in
+      // Direct authenticated YouTube Home feed
       if (userProfile.isLoggedIn) {
         try {
           const home = await client.getHomeFeed();
           for (const item of home.videos || []) {
-            if (item.id && item.title) {
-              videos.push({
-                id: item.id,
-                title: item.title?.toString() || "",
-                channel: item.author?.name || "",
-                thumbnail: cleanThumbnail(item.id, item.thumbnails?.[0]?.url),
-                avatar: item.author?.thumbnails?.[0]?.url || null,
-                duration: item.duration?.seconds || parseDurationSec(item.length_text?.toString()),
-                durationText: item.duration?.text || "",
-                views: item.short_view_count?.toString() || "",
-                uploaded: item.published?.toString() || "",
-                isShort: Boolean(item.duration?.seconds && item.duration.seconds <= 60),
-              });
+            const parsed = parseAnyVideo(item);
+            if (parsed && parsed.id && !videos.some((v) => v.id === parsed.id)) {
+              videos.push(parsed);
             }
           }
-        } catch {}
+          logToFile(`Loaded ${videos.length} direct personalized YouTube home videos`);
+        } catch (err) {
+          logToFile("Error fetching authenticated home feed:", err.message);
+        }
       }
 
       // If guest or home was empty, fetch trending & popular recommendations
@@ -814,20 +882,9 @@ function registerIpcHandlers() {
           try {
             const res = await client.search(q, { type: "video" });
             for (const v of res.videos || []) {
-              if (v.id && !videos.some((existing) => existing.id === v.id)) {
-                videos.push({
-                  id: v.id,
-                  title: v.title?.toString() || "",
-                  channel: v.author?.name || "",
-                  channelId: v.author?.id || "",
-                  thumbnail: cleanThumbnail(v.id, v.thumbnails?.[0]?.url),
-                  avatar: v.author?.thumbnails?.[0]?.url || null,
-                  duration: v.duration?.seconds || parseDurationSec(v.length_text?.toString()),
-                  durationText: v.duration?.text || "",
-                  views: v.short_view_count?.toString() || "",
-                  uploaded: v.published?.toString() || "",
-                  isShort: Boolean(v.duration?.seconds && v.duration.seconds <= 60),
-                });
+              const parsed = parseAnyVideo(v);
+              if (parsed && parsed.id && !videos.some((existing) => existing.id === parsed.id)) {
+                videos.push(parsed);
               }
             }
             if (videos.length >= 24) break;
@@ -846,15 +903,7 @@ function registerIpcHandlers() {
     try {
       const client = await getYT();
       const res = await client.search("trending", { type: "video" });
-      const videos = (res.videos || []).map((item) => ({
-        id: item.id,
-        title: item.title?.toString() || "",
-        channel: item.author?.name || "",
-        thumbnail: cleanThumbnail(item.id, item.thumbnails?.[0]?.url),
-        duration: item.duration?.seconds || parseDurationSec(item.length_text?.toString()),
-        views: item.short_view_count?.toString() || "",
-        uploaded: item.published?.toString() || "",
-      }));
+      const videos = (res.videos || []).map(parseAnyVideo).filter(Boolean);
       return { ok: true, videos };
     } catch (err) {
       return { ok: false, videos: [], error: err.message };
@@ -868,14 +917,7 @@ function registerIpcHandlers() {
         return { ok: false, requiresAuth: true, videos: [] };
       }
       const subs = await client.getSubscriptionsFeed();
-      const videos = (subs.videos || []).map((item) => ({
-        id: item.id,
-        title: item.title?.toString() || "",
-        channel: item.author?.name || "",
-        thumbnail: cleanThumbnail(item.id, item.thumbnails?.[0]?.url),
-        duration: item.duration?.seconds || 0,
-        uploaded: item.published?.toString() || "",
-      }));
+      const videos = (subs.videos || []).map(parseAnyVideo).filter(Boolean);
       return { ok: true, videos };
     } catch (err) {
       return { ok: false, videos: [], error: err.message };
@@ -1022,9 +1064,164 @@ function registerIpcHandlers() {
     return downloader.cancelDownload(id);
   });
 
-  // Library & History Local Store
+  // Library & History: Direct YouTube Account Sync + Local Cache Fallback
   ipcMain.handle("library:get", async () => {
     return readLocalLibrary();
+  });
+
+  ipcMain.handle("library:getHistory", async () => {
+    try {
+      const client = await getYT();
+      let accountHistory = [];
+      if (userProfile.isLoggedIn) {
+        try {
+          const hist = await client.getHistory();
+          for (const v of hist.videos || []) {
+            const parsed = parseAnyVideo(v);
+            if (parsed && parsed.id && !accountHistory.some((x) => x.id === parsed.id)) {
+              accountHistory.push(parsed);
+            }
+          }
+        } catch (e) {
+          logToFile("Error fetching YouTube account history:", e.message);
+        }
+      }
+      const local = readLocalLibrary().history || [];
+      const combined = [...accountHistory];
+      for (const loc of local) {
+        if (!combined.some((c) => c.id === loc.id)) {
+          combined.push(loc);
+        }
+      }
+      return { ok: true, history: combined };
+    } catch (err) {
+      return { ok: false, history: readLocalLibrary().history || [] };
+    }
+  });
+
+  ipcMain.handle("library:getLiked", async () => {
+    try {
+      const client = await getYT();
+      let accountLiked = [];
+      if (userProfile.isLoggedIn) {
+        try {
+          const liked = await client.getPlaylist("LL");
+          for (const v of liked.videos || []) {
+            const parsed = parseAnyVideo(v);
+            if (parsed && parsed.id && !accountLiked.some((x) => x.id === parsed.id)) {
+              accountLiked.push(parsed);
+            }
+          }
+        } catch (e) {
+          logToFile("Error fetching YouTube liked playlist LL:", e.message);
+        }
+      }
+      const local = readLocalLibrary().likedVideos || [];
+      const combined = [...accountLiked];
+      for (const loc of local) {
+        if (!combined.some((c) => c.id === loc.id)) {
+          combined.push(loc);
+        }
+      }
+      return { ok: true, liked: combined };
+    } catch (err) {
+      return { ok: false, liked: readLocalLibrary().likedVideos || [] };
+    }
+  });
+
+  ipcMain.handle("library:getWatchLater", async () => {
+    try {
+      const client = await getYT();
+      let watchLater = [];
+      if (userProfile.isLoggedIn) {
+        try {
+          const wl = await client.getPlaylist("WL");
+          for (const v of wl.videos || []) {
+            const parsed = parseAnyVideo(v);
+            if (parsed && parsed.id && !watchLater.some((x) => x.id === parsed.id)) {
+              watchLater.push(parsed);
+            }
+          }
+        } catch (e) {
+          logToFile("Error fetching Watch Later WL:", e.message);
+        }
+      }
+      return { ok: true, watchLater };
+    } catch (err) {
+      return { ok: false, watchLater: [] };
+    }
+  });
+
+  ipcMain.handle("library:getSubscribedChannels", async () => {
+    try {
+      const client = await getYT();
+      let channels = [];
+      if (userProfile.isLoggedIn) {
+        try {
+          const ch = await client.actions.execute("/browse", { browseId: "FEchannels" });
+          function findChannels(obj, list = []) {
+            if (!obj || typeof obj !== "object") return list;
+            if (obj.channelRenderer) list.push(obj.channelRenderer);
+            for (const k of Object.keys(obj)) {
+              findChannels(obj[k], list);
+            }
+            return list;
+          }
+          const renderers = findChannels(ch.data);
+          channels = renderers.map((c) => ({
+            id: c.channelId,
+            title: c.title?.simpleText || c.title?.runs?.[0]?.text || "Channel",
+            thumbnail: c.thumbnail?.thumbnails?.[0]?.url || null,
+            subscribers: c.videoCountText?.simpleText || c.subscriberCountText?.simpleText || "",
+          }));
+        } catch (e) {
+          logToFile("Error fetching FEchannels:", e.message);
+        }
+      }
+      return { ok: true, channels };
+    } catch (err) {
+      return { ok: false, channels: [] };
+    }
+  });
+
+  // History Submission to YouTube Account
+  ipcMain.handle("video:recordWatch", async (_event, videoId) => {
+    try {
+      const client = await getYT();
+      if (userProfile.isLoggedIn) {
+        try {
+          const info = await client.getInfo(videoId);
+          await info.addToWatchHistory();
+          logToFile(`Submitted watch history to YouTube account for ${videoId}`);
+        } catch (e) {
+          logToFile(`addToWatchHistory error: ${e.message}`);
+        }
+      }
+      return { ok: true };
+    } catch {
+      return { ok: false };
+    }
+  });
+
+  // Toggle Like on YouTube Account
+  ipcMain.handle("video:toggleLike", async (_event, { videoId, like }) => {
+    try {
+      const client = await getYT();
+      if (userProfile.isLoggedIn) {
+        try {
+          if (like) {
+            await client.actions.execute("/like/like", { target: { videoId } });
+          } else {
+            await client.actions.execute("/like/removelike", { target: { videoId } });
+          }
+        } catch (e) {
+          logToFile("toggleLike YouTube error:", e.message);
+        }
+      }
+      return { ok: true };
+    } catch {
+      return { ok: false };
+    }
   });
 
   ipcMain.handle("library:addToHistory", async (_event, item) => {

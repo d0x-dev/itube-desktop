@@ -23,6 +23,8 @@ contextBridge.exposeInMainWorld("api", {
     getDetails: (videoId) => ipcRenderer.invoke("video:getDetails", videoId),
     getStream: (options) => ipcRenderer.invoke("video:getStream", options),
     getComments: (videoId) => ipcRenderer.invoke("video:getComments", videoId),
+    recordWatch: (videoId) => ipcRenderer.invoke("video:recordWatch", videoId),
+    toggleLike: (params) => ipcRenderer.invoke("video:toggleLike", params),
   },
   shorts: {
     getFeed: () => ipcRenderer.invoke("shorts:getFeed"),
@@ -41,6 +43,10 @@ contextBridge.exposeInMainWorld("api", {
   },
   library: {
     get: () => ipcRenderer.invoke("library:get"),
+    getHistory: () => ipcRenderer.invoke("library:getHistory"),
+    getLiked: () => ipcRenderer.invoke("library:getLiked"),
+    getWatchLater: () => ipcRenderer.invoke("library:getWatchLater"),
+    getSubscribedChannels: () => ipcRenderer.invoke("library:getSubscribedChannels"),
     addToHistory: (item) => ipcRenderer.invoke("library:addToHistory", item),
     clearHistory: () => ipcRenderer.invoke("library:clearHistory"),
     toggleLike: (item) => ipcRenderer.invoke("library:toggleLike", item),

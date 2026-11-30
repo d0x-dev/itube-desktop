@@ -31,7 +31,7 @@ export default function WatchView({ videoId, onSelectVideo }) {
     window.api?.video?.getDetails(videoId).then((res) => {
       if (res?.ok && res.details) {
         setDetails(res.details);
-        // Record to local history
+        // Record to local cache history
         window.api?.library?.addToHistory({
           id: res.details.id,
           title: res.details.title,
@@ -40,13 +40,15 @@ export default function WatchView({ videoId, onSelectVideo }) {
           duration: res.details.durationSec,
           timestamp: Date.now(),
         });
+        // Submit watch history to YouTube account
+        window.api?.video?.recordWatch?.(videoId);
       }
     });
 
-    // Check if liked in library
-    window.api?.library?.get().then((lib) => {
-      const liked = lib?.likedVideos?.some((v) => v.id === videoId);
-      setIsLiked(Boolean(liked));
+    // Check if liked in library or account
+    window.api?.library?.getLiked?.().then((res) => {
+      const liked = res?.liked?.some((v) => v.id === videoId);
+      if (liked != null) setIsLiked(Boolean(liked));
     });
 
     // Fetch comments
@@ -83,6 +85,7 @@ export default function WatchView({ videoId, onSelectVideo }) {
       duration: details.durationSec,
     });
     setIsLiked(nextState);
+    window.api?.video?.toggleLike?.({ videoId: details.id, like: nextState });
   };
 
   const handleStartDownload = async () => {
