@@ -2,14 +2,17 @@ import React, { useEffect, useState, useRef } from "react";
 import {
   ChevronUp,
   ChevronDown,
-  ThumbsUp,
-  MessageSquare,
-  Share2,
-  Volume2,
-  VolumeX,
   Play,
   Music2,
 } from "lucide-react";
+import {
+  LikeIcon,
+  DislikeIcon,
+  ShareIcon,
+  CommentIcon,
+  VolumeUpIcon,
+  VolumeOffIcon,
+} from "../video/PlayerActionIcons";
 
 export default function ShortsView({ initialShortId, initialShorts = [] }) {
   const [shorts, setShorts] = useState(() => {
@@ -249,7 +252,7 @@ export default function ShortsView({ initialShortId, initialShorts = [] }) {
             onClick={() => setIsMuted(!isMuted)}
             className="w-9 h-9 rounded-full bg-black/50 backdrop-blur-md flex items-center justify-center text-white hover:bg-black/70 transition-colors"
           >
-            {isMuted ? <VolumeX size={18} /> : <Volume2 size={18} />}
+            {isMuted ? <VolumeOffIcon size={18} /> : <VolumeUpIcon size={18} />}
           </button>
         </div>
 
@@ -295,9 +298,22 @@ export default function ShortsView({ initialShortId, initialShorts = [] }) {
                 isLiked ? "bg-red-600 text-white" : "bg-black/50 group-hover:bg-black/70 text-white/90"
               }`}
             >
-              <ThumbsUp size={18} className={isLiked ? "fill-white" : ""} />
+              <LikeIcon filled={isLiked} size={20} />
             </div>
             <span className="text-[11px] font-medium drop-shadow">Like</span>
+          </button>
+
+          {/* Dislike */}
+          <button
+            onClick={() => {
+              if (isLiked) setIsLiked(false);
+            }}
+            className="flex flex-col items-center gap-1 text-white group"
+          >
+            <div className="w-11 h-11 rounded-full bg-black/50 group-hover:bg-black/70 backdrop-blur-md flex items-center justify-center text-white/90 transition-all">
+              <DislikeIcon size={20} />
+            </div>
+            <span className="text-[11px] font-medium drop-shadow">Dislike</span>
           </button>
 
           {/* Comments */}
@@ -306,7 +322,7 @@ export default function ShortsView({ initialShortId, initialShorts = [] }) {
             className="flex flex-col items-center gap-1 text-white group"
           >
             <div className="w-11 h-11 rounded-full bg-black/50 group-hover:bg-black/70 backdrop-blur-md flex items-center justify-center text-white/90 transition-all">
-              <MessageSquare size={18} />
+              <CommentIcon size={20} />
             </div>
             <span className="text-[11px] font-medium drop-shadow">{comments.length || "Comments"}</span>
           </button>
@@ -322,7 +338,7 @@ export default function ShortsView({ initialShortId, initialShorts = [] }) {
             className="flex flex-col items-center gap-1 text-white group"
           >
             <div className="w-11 h-11 rounded-full bg-black/50 group-hover:bg-black/70 backdrop-blur-md flex items-center justify-center text-white/90 transition-all">
-              <Share2 size={18} />
+              <ShareIcon size={20} />
             </div>
             <span className="text-[11px] font-medium drop-shadow">Share</span>
           </button>

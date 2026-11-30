@@ -8,6 +8,8 @@ import {
   MoreIcon,
   ClipIcon,
   SaveIcon,
+  CommentIcon,
+  ShortsIcon,
 } from "./PlayerActionIcons";
 import {
   CheckCircle2,
@@ -19,11 +21,7 @@ import {
 } from "lucide-react";
 
 function ShortsSvgIcon({ className = "w-5 h-5 text-red-500" }) {
-  return (
-    <svg viewBox="0 0 24 24" fill="currentColor" className={className}>
-      <path d="M17.77 10.32l-1.2-.5a3.16 3.16 0 00-4.08-1.57l-.37.16a3.18 3.18 0 00-1.89-2.07 3.17 3.17 0 00-3.66 1.4L4.8 11.23a3.18 3.18 0 001.52 4.22l1.2.5a3.16 3.16 0 004.08 1.57l.37-.16a3.18 3.18 0 001.89 2.07 3.17 3.17 0 003.66-1.4l1.77-3.49a3.18 3.18 0 00-1.52-4.22zM10 14.5v-5l4.5 2.5-4.5 2.5z" />
-    </svg>
-  );
+  return <ShortsIcon size={20} className={className} />;
 }
 
 export default function WatchView({
@@ -476,8 +474,9 @@ export default function WatchView({
           {/* Comments Section */}
           <div className="flex flex-col gap-4 pt-2">
             <div className="flex items-center gap-6">
-              <h2 className="text-base font-bold text-white">
-                {comments.length > 0 ? `${comments.length.toLocaleString()} Comments` : "Comments"}
+              <h2 className="text-base font-bold text-white flex items-center gap-2">
+                <CommentIcon size={18} />
+                <span>{comments.length > 0 ? `${comments.length.toLocaleString()} Comments` : "Comments"}</span>
               </h2>
               <button className="flex items-center gap-1.5 text-xs font-semibold text-white/70 hover:text-white transition-colors">
                 <SlidersHorizontal size={14} />

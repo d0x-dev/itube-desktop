@@ -1,6 +1,12 @@
 import React from "react";
+import { Drawables } from "./common/AndroidIcons";
 
-export default function AndroidIcon({ name, size = 20, className = "" }) {
+export default function AndroidIcon({ name, size = 20, className = "", color = "currentColor", ...props }) {
+  const SvgComponent = Drawables[name];
+  if (SvgComponent) {
+    return <SvgComponent size={size} className={className} color={color} {...props} />;
+  }
+
   return (
     <span
       aria-hidden="true"
@@ -11,6 +17,7 @@ export default function AndroidIcon({ name, size = 20, className = "" }) {
         maskImage: `url(${import.meta.env.BASE_URL}android-icons/${name}.svg)`,
         WebkitMaskImage: `url(${import.meta.env.BASE_URL}android-icons/${name}.svg)`,
       }}
+      {...props}
     />
   );
 }

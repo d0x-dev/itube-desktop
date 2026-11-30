@@ -2,16 +2,18 @@ import React, { useEffect, useRef, useState } from "react";
 import Hls from "hls.js";
 import dashjs from "dashjs";
 import {
-  Play,
-  Pause,
-  Volume2,
-  VolumeX,
   Maximize,
   Minimize,
-  Settings,
   Tv,
   PictureInPicture,
 } from "lucide-react";
+import {
+  AndroidPlay as PlayIcon,
+  AndroidPause as PauseIcon,
+  AndroidVolumeUp as VolumeUpIcon,
+  AndroidVolumeOff as VolumeOffIcon,
+  SettingsPlayerIcon,
+} from "./PlayerActionIcons";
 
 export default function VideoPlayer({
   videoId,
@@ -633,7 +635,7 @@ export default function VideoPlayer({
               className="p-2 hover:bg-white/10 rounded-full transition-colors"
               title={isPlaying ? "Pause (k)" : "Play (k)"}
             >
-              {isPlaying ? <Pause size={20} /> : <Play size={20} />}
+              {isPlaying ? <PauseIcon size={20} /> : <PlayIcon size={20} />}
             </button>
 
             <div className="flex items-center gap-2 group/vol">
@@ -642,7 +644,7 @@ export default function VideoPlayer({
                 className="p-2 hover:bg-white/10 rounded-full transition-colors"
                 title={isMuted ? "Unmute (m)" : "Mute (m)"}
               >
-                {isMuted || volume === 0 ? <VolumeX size={20} /> : <Volume2 size={20} />}
+                {isMuted || volume === 0 ? <VolumeOffIcon size={20} /> : <VolumeUpIcon size={20} />}
               </button>
               <input
                 type="range"
@@ -708,7 +710,7 @@ export default function VideoPlayer({
                 className="p-2 hover:bg-white/10 rounded-full transition-colors"
                 title="Resolution"
               >
-                <Settings size={18} />
+                <SettingsPlayerIcon size={18} />
               </button>
               {showQualityMenu && (
                 <div className="absolute bottom-10 right-0 bg-neutral-900/95 backdrop-blur-md rounded-xl p-1.5 border border-white/10 shadow-2xl flex flex-col gap-0.5 min-w-[110px] z-50 max-h-56 overflow-y-auto">
