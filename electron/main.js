@@ -207,21 +207,36 @@ function initYouTube(cookie = "") {
       });
 
       if (cleanCookie) {
+        let parsedProfile = null;
         try {
           const info = await yt.account.getInfo();
-          userProfile = {
-            name: info.name || "Signed In",
-            email: info.email || "",
-            photo: info.photo?.[0]?.url || null,
-            isLoggedIn: true,
-          };
-        } catch {
-          userProfile.isLoggedIn = true;
+          const accountItem = info?.contents?.contents?.[0];
+          const name = accountItem?.account_name?.text || info?.name || "";
+          const email = accountItem?.account_byline?.text || info?.email || "";
+          const photo = accountItem?.account_photo?.[0]?.url || info?.photo?.[0]?.url || null;
+          if (name) {
+            parsedProfile = {
+              name,
+              email,
+              photo,
+              isLoggedIn: true,
+            };
+            logToFile("Parsed profile via getInfo:", name, email);
+          }
+        } catch (e) {
+          logToFile("yt.account.getInfo fallback error:", e.message);
         }
+
+        userProfile = parsedProfile || {
+          name: "YouTube User",
+          email: "",
+          photo: null,
+          isLoggedIn: true,
+        };
       } else {
         userProfile = { name: null, email: null, photo: null, isLoggedIn: false };
       }
-      return yt;
+      return userProfile;
     } catch (err) {
       logToFile("Failed to initialize Innertube:", err.message);
       initPromise = null;
@@ -233,8 +248,12 @@ function initYouTube(cookie = "") {
 
 async function getYT() {
   if (yt) return yt;
-  if (initPromise) return initPromise;
-  return initYouTube(loadSavedCookie());
+  if (initPromise) {
+    await initPromise;
+    return yt;
+  }
+  await initYouTube(loadSavedCookie());
+  return yt;
 }
 
 // ── Library & History Persistent Store ───────────────────────────────────
@@ -302,80 +321,177 @@ function createMainWindow() {
 }
 
 function openGoogleSignIn() {
-  if (authWindow && !authWindow.isDestroyed()) {
-    authWindow.focus();
-    return;
-  }
+  return new Promise((resolve) => {
+    let isCompleted = false;
 
-  const authSession = session.fromPartition("persist:google_auth");
-  authSession.setUserAgent(CHROME_DESKTOP_UA);
+    if (authWindow && !authWindow.isDestroyed()) {
+      authWindow.focus();
+      return;
+    }
 
-  // Strip Electron indicators from all HTTP headers
-  authSession.webRequest.onBeforeSendHeaders((details, callback) => {
-    details.requestHeaders["User-Agent"] = CHROME_DESKTOP_UA;
-    details.requestHeaders["Sec-CH-UA"] =
-      '"Google Chrome";v="131", "Chromium";v="131", "Not_A Brand";v="24"';
-    details.requestHeaders["Sec-CH-UA-Mobile"] = "?0";
-    details.requestHeaders["Sec-CH-UA-Platform"] = '"Windows"';
-    delete details.requestHeaders["X-Electron"];
-    delete details.requestHeaders["x-electron"];
-    callback({ cancel: false, requestHeaders: details.requestHeaders });
-  });
+    const authSession = session.fromPartition("persist:google_auth");
 
-  authWindow = new BrowserWindow({
-    width: 520,
-    height: 720,
-    title: "Sign in to YouTube",
-    autoHideMenuBar: true,
-    backgroundColor: "#ffffff",
-    webPreferences: {
-      session: authSession,
-      nodeIntegration: false,
-      contextIsolation: true,
-      sandbox: false,
-      userAgent: CHROME_DESKTOP_UA,
-    },
-    icon: path.join(__dirname, "../build/icon.ico"),
-  });
+    // Genuine Mobile Android User-Agent: Proven to bypass Google's "This browser or app may not be secure" block in Electron
+    const mobileUA =
+      "Mozilla/5.0 (Linux; Android 14; Pixel 8 Pro) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/130.0.6723.137 Mobile Safari/537.36";
+    authSession.setUserAgent(mobileUA);
 
-  authWindow.setMenu(null);
+    authWindow = new BrowserWindow({
+      width: 480,
+      height: 720,
+      title: "Sign In - YouTube",
+      parent: mainWindow,
+      modal: false,
+      autoHideMenuBar: true,
+      backgroundColor: "#ffffff",
+      webPreferences: {
+        session: authSession,
+        nodeIntegration: false,
+        contextIsolation: true,
+        sandbox: true,
+      },
+      icon: path.join(__dirname, "../build/icon.ico"),
+    });
 
-  authWindow.loadURL("https://www.youtube.com/signin", {
-    userAgent: CHROME_DESKTOP_UA,
-  });
+    authWindow.setMenuBarVisibility(false);
+    authWindow.webContents.setUserAgent(mobileUA);
+    authWindow.webContents.on("did-create-window", (child) => {
+      child.webContents.setUserAgent(mobileUA);
+    });
 
-  const checkCookies = async () => {
-    try {
-      const cookies = await authSession.cookies.get({ domain: ".youtube.com" });
-      const cookieStr = cookies.map((c) => `${c.name}=${c.value}`).join("; ");
-      if (cookieStr.includes("SAPISID") || cookieStr.includes("LOGIN_INFO")) {
-        logToFile("Authentication detected valid YouTube cookies!");
-        saveCookie(cookieStr);
-        await initYouTube(cookieStr);
-        if (mainWindow && !mainWindow.isDestroyed()) {
-          mainWindow.webContents.send("auth:changed", userProfile);
+    // YouTube Login entrypoint
+    const loginUrl =
+      "https://accounts.google.com/ServiceLogin?service=youtube&passive=true&continue=https%3A%2F%2Fwww.youtube.com%2F";
+    authWindow.loadURL(loginUrl, { userAgent: mobileUA });
+
+    let checkInterval = null;
+    let authSettleTimer = null;
+
+    const checkCookies = async () => {
+      if (!authWindow || authWindow.isDestroyed() || isCompleted) return;
+      try {
+        const currentUrl = authWindow.webContents.getURL() || "";
+
+        // CRITICAL FIX: Only capture once the user has finished Google auth and redirected to youtube.com!
+        // Never close or capture while still on accounts.google.com!
+        if (
+          !currentUrl.includes("youtube.com") ||
+          currentUrl.includes("accounts.google.com")
+        ) {
+          return;
         }
-        if (authWindow && !authWindow.isDestroyed()) {
-          authWindow.close();
+
+        const cookies = await authSession.cookies.get({});
+        const ytCookies = cookies.filter(
+          (c) => c.domain && c.domain.includes("youtube.com"),
+        );
+        const googleCookies = cookies.filter(
+          (c) =>
+            c.domain &&
+            c.domain.includes("google.com") &&
+            !c.domain.includes("youtube.com"),
+        );
+
+        // Put google cookies first, then overwrite with youtube cookies to ensure YouTube's SAPISID wins!
+        const cookieMap = new Map();
+        for (const c of googleCookies) {
+          if (c.name && c.value) cookieMap.set(c.name, c.value);
         }
+        for (const c of ytCookies) {
+          if (c.name && c.value) cookieMap.set(c.name, c.value);
+        }
+
+        const hasYtAuth =
+          cookieMap.has("SAPISID") &&
+          (cookieMap.has("LOGIN_INFO") ||
+            cookieMap.has("__Secure-3PAPISID") ||
+            cookieMap.has("SSID"));
+
+        if (hasYtAuth && !authSettleTimer) {
+          logToFile(
+            "Detected valid YouTube auth cookies. Waiting 1.2s for session to fully settle...",
+          );
+          authSettleTimer = setTimeout(async () => {
+            if (!authWindow || authWindow.isDestroyed() || isCompleted) return;
+            isCompleted = true;
+            if (checkInterval) {
+              clearInterval(checkInterval);
+              checkInterval = null;
+            }
+
+            logToFile(
+              "Google login completed! Building clean deduplicated YouTube session cookies.",
+            );
+            const finalCookies = await authSession.cookies.get({});
+            const finalYt = finalCookies.filter(
+              (c) => c.domain && c.domain.includes("youtube.com"),
+            );
+            const finalGoogle = finalCookies.filter(
+              (c) =>
+                c.domain &&
+                c.domain.includes("google.com") &&
+                !c.domain.includes("youtube.com"),
+            );
+
+            const finalMap = new Map();
+            for (const c of finalGoogle) {
+              if (c.name && c.value) finalMap.set(c.name, c.value);
+            }
+            for (const c of finalYt) {
+              if (c.name && c.value) finalMap.set(c.name, c.value);
+            }
+
+            const cleanCookieString = Array.from(finalMap.entries())
+              .map(([k, v]) => `${k}=${v}`)
+              .join("; ");
+
+            saveCookie(cleanCookieString);
+            const profile = await initYouTube(cleanCookieString);
+
+            if (mainWindow && !mainWindow.isDestroyed()) {
+              mainWindow.webContents.send("auth:changed", profile);
+            }
+
+            if (authWindow && !authWindow.isDestroyed()) {
+              authWindow.destroy();
+            }
+            authWindow = null;
+            resolve(profile);
+          }, 1200);
+        }
+      } catch (err) {
+        logToFile("Error checking login cookies:", err);
       }
-    } catch (e) {
-      logToFile("Error checking auth cookies:", e.message);
-    }
-  };
+    };
 
-  authWindow.webContents.on("did-navigate", (_event, url) => {
-    if (url.includes("youtube.com")) {
-      setTimeout(checkCookies, 1200);
-    }
-  });
+    checkInterval = setInterval(checkCookies, 1000);
 
-  authWindow.webContents.on("did-finish-load", () => {
-    checkCookies();
-  });
+    authWindow.webContents.on("did-navigate", async () => {
+      await checkCookies();
+    });
 
-  authWindow.on("closed", () => {
-    authWindow = null;
+    authWindow.webContents.on("did-frame-navigate", async () => {
+      await checkCookies();
+    });
+
+    authWindow.webContents.on("did-finish-load", async () => {
+      await checkCookies();
+    });
+
+    authWindow.on("closed", () => {
+      if (checkInterval) {
+        clearInterval(checkInterval);
+        checkInterval = null;
+      }
+      if (authSettleTimer) {
+        clearTimeout(authSettleTimer);
+        authSettleTimer = null;
+      }
+      authWindow = null;
+      if (!isCompleted) {
+        resolve(userProfile);
+      }
+    });
   });
 }
 
@@ -415,8 +531,7 @@ function registerIpcHandlers() {
 
   // Auth Controls
   ipcMain.handle("auth:login", async () => {
-    openGoogleSignIn();
-    return true;
+    return await openGoogleSignIn();
   });
   ipcMain.handle("auth:logout", async () => {
     clearSavedCookie();
