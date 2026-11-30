@@ -20,6 +20,7 @@ export default function VideoPlayer({
   onToggleTheatre,
 }) {
   const videoRef = useRef(null);
+  const audioRef = useRef(null);
   const canvasRef = useRef(null);
   const containerRef = useRef(null);
   const hlsRef = useRef(null);
@@ -30,6 +31,7 @@ export default function VideoPlayer({
   const [duration, setDuration] = useState(0);
   const [volume, setVolume] = useState(1);
   const [isMuted, setIsMuted] = useState(false);
+  const [isAdaptive, setIsAdaptive] = useState(false);
   const [showControls, setShowControls] = useState(true);
   const [isFullscreen, setIsFullscreen] = useState(false);
   const [qualities, setQualities] = useState([]);
@@ -84,37 +86,73 @@ export default function VideoPlayer({
         }
 
         const fallbackToDirect = () => {
-          const allOptions = [
-            ...(streamData.muxedStreams || []),
-            ...(streamData.videoStreams || []),
-          ];
-          allOptions.sort((a, b) => (b.height || 0) - (a.height || 0));
-          const direct = streamData.bestDirectStream || allOptions[0]?.url;
+          const qList = [];
+          const seen = new Set();
+          const audioUrl = streamData.audioUrl || streamData.audioStream || null;
 
-          if (direct && video) {
-            video.src = direct;
+          // 1. Add all high-definition adaptive video streams (1080p, 720p, 480p, etc)
+          for (const v of streamData.videoStreams || []) {
+            const label = v.quality || `${v.height}p`;
+            if (!seen.has(label)) {
+              seen.add(label);
+              qList.push({
+                label,
+                height: v.height || parseInt(label) || 0,
+                url: v.url,
+                isAdaptive: Boolean(audioUrl),
+                audioUrl: audioUrl,
+              });
+            }
+          }
+
+          // 2. Add progressive muxed streams (e.g. 360p)
+          for (const m of streamData.muxedStreams || []) {
+            const label = m.quality || `${m.height}p`;
+            if (!seen.has(label)) {
+              seen.add(label);
+              qList.push({
+                label,
+                height: m.height || parseInt(label) || 0,
+                url: m.url,
+                isAdaptive: false,
+              });
+            }
+          }
+
+          // Sort from highest resolution to lowest resolution
+          qList.sort((a, b) => (b.height || 0) - (a.height || 0));
+
+          if (qList.length > 0 && video) {
+            setQualities(qList);
+            const chosen = qList[0]; // Choose highest quality available
+            setCurrentQuality(chosen.label);
+
+            video.src = chosen.url;
             video.load();
+
+            if (chosen.isAdaptive && chosen.audioUrl && audioRef.current) {
+              setIsAdaptive(true);
+              video.muted = true;
+              audioRef.current.src = chosen.audioUrl;
+              audioRef.current.load();
+              audioRef.current.volume = isMuted ? 0 : volume;
+              audioRef.current.muted = isMuted;
+              audioRef.current.playbackRate = video.playbackRate;
+              audioRef.current.play().catch(() => {});
+            } else {
+              setIsAdaptive(false);
+              video.muted = isMuted;
+              video.volume = isMuted ? 0 : volume;
+              if (audioRef.current) {
+                audioRef.current.pause();
+                audioRef.current.src = "";
+              }
+            }
+
             video.play().catch(() => {
               video.muted = true;
               video.play().catch(() => {});
             });
-
-            const qList = [];
-            const seen = new Set();
-            for (let i = 0; i < allOptions.length; i++) {
-              const s = allOptions[i];
-              const label = s.quality || `${s.height}p`;
-              if (!seen.has(label)) {
-                seen.add(label);
-                qList.push({
-                  index: i,
-                  label,
-                  url: s.url,
-                });
-              }
-            }
-            setQualities(qList);
-            if (qList[0]) setCurrentQuality(qList[0].label);
           } else {
             setPlaybackError("Unable to play stream format.");
           }
@@ -238,7 +276,20 @@ export default function VideoPlayer({
 
   const handleTimeUpdate = () => {
     if (!videoRef.current) return;
-    setCurrentTime(videoRef.current.currentTime);
+    const vTime = videoRef.current.currentTime;
+    setCurrentTime(vTime);
+
+    if (isAdaptive && audioRef.current) {
+      const a = audioRef.current;
+      if (Math.abs(a.currentTime - vTime) > 0.25) {
+        a.currentTime = vTime;
+      }
+      if (videoRef.current.paused && !a.paused) {
+        a.pause();
+      } else if (!videoRef.current.paused && a.paused) {
+        a.play().catch(() => {});
+      }
+    }
   };
 
   const handleLoadedMetadata = () => {
@@ -250,8 +301,14 @@ export default function VideoPlayer({
     if (!videoRef.current) return;
     if (videoRef.current.paused) {
       videoRef.current.play().catch(() => {});
+      if (isAdaptive && audioRef.current) {
+        audioRef.current.play().catch(() => {});
+      }
     } else {
       videoRef.current.pause();
+      if (isAdaptive && audioRef.current) {
+        audioRef.current.pause();
+      }
     }
   };
 
@@ -262,6 +319,9 @@ export default function VideoPlayer({
     if (videoRef.current) {
       videoRef.current.currentTime = newTime;
       setCurrentTime(newTime);
+      if (isAdaptive && audioRef.current) {
+        audioRef.current.currentTime = newTime;
+      }
     }
   };
 
@@ -270,16 +330,32 @@ export default function VideoPlayer({
     setVolume(val);
     setIsMuted(val === 0);
     if (videoRef.current) {
-      videoRef.current.volume = val;
-      videoRef.current.muted = val === 0;
+      if (isAdaptive) {
+        videoRef.current.muted = true;
+      } else {
+        videoRef.current.volume = val;
+        videoRef.current.muted = val === 0;
+      }
+    }
+    if (isAdaptive && audioRef.current) {
+      audioRef.current.volume = val;
+      audioRef.current.muted = val === 0;
     }
   };
 
   const toggleMute = () => {
-    if (!videoRef.current) return;
     const nextMuted = !isMuted;
     setIsMuted(nextMuted);
-    videoRef.current.muted = nextMuted;
+    if (videoRef.current) {
+      if (isAdaptive) {
+        videoRef.current.muted = true;
+      } else {
+        videoRef.current.muted = nextMuted;
+      }
+    }
+    if (isAdaptive && audioRef.current) {
+      audioRef.current.muted = nextMuted;
+    }
   };
 
   const toggleFullscreen = () => {
@@ -398,8 +474,16 @@ export default function VideoPlayer({
           console.warn("Video element error, attempting direct stream fallback");
           fallbackToDirectRef.current?.();
         }}
-        onEnded={onEnded}
+        onEnded={() => {
+          if (isAdaptive && audioRef.current) {
+            audioRef.current.pause();
+          }
+          if (onEnded) onEnded();
+        }}
       />
+
+      {/* Synchronized companion audio element for HD adaptive formats */}
+      <audio ref={audioRef} preload="auto" className="hidden" />
 
       {/* Playback Error overlay */}
       {playbackError && (
@@ -538,6 +622,7 @@ export default function VideoPlayer({
                       onClick={() => {
                         setPlaybackSpeed(s);
                         if (videoRef.current) videoRef.current.playbackRate = s;
+                        if (isAdaptive && audioRef.current) audioRef.current.playbackRate = s;
                         setShowSpeedMenu(false);
                       }}
                       className={`text-xs text-left px-2.5 py-1 rounded-md transition-colors ${
@@ -584,11 +669,36 @@ export default function VideoPlayer({
                         if (hlsRef.current) {
                           hlsRef.current.currentLevel = q.index;
                         } else if (q.url && videoRef.current) {
-                          const curr = videoRef.current.currentTime;
-                          videoRef.current.src = q.url;
-                          videoRef.current.load();
-                          videoRef.current.currentTime = curr;
-                          videoRef.current.play().catch(() => {});
+                          const v = videoRef.current;
+                          const a = audioRef.current;
+                          const curr = v.currentTime || 0;
+                          const wasPlaying = !v.paused;
+
+                          v.src = q.url;
+                          v.load();
+                          v.currentTime = curr;
+
+                          if (q.isAdaptive && q.audioUrl && a) {
+                            setIsAdaptive(true);
+                            v.muted = true;
+                            a.src = q.audioUrl;
+                            a.load();
+                            a.currentTime = curr;
+                            a.volume = isMuted ? 0 : volume;
+                            a.muted = isMuted;
+                            a.playbackRate = v.playbackRate;
+                            if (wasPlaying) a.play().catch(() => {});
+                          } else {
+                            setIsAdaptive(false);
+                            v.muted = isMuted;
+                            v.volume = isMuted ? 0 : volume;
+                            if (a) {
+                              a.pause();
+                              a.src = "";
+                            }
+                          }
+
+                          if (wasPlaying) v.play().catch(() => {});
                         }
                         setCurrentQuality(q.label);
                         setShowQualityMenu(false);

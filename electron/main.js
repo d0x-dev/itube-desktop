@@ -842,7 +842,7 @@ function registerIpcHandlers() {
     }
   });
 
-  // Video Streaming: Optimal Dual Strategy (VISIONOS/IOS for HLS + Direct Progressive + Comprehensive Deciphering)
+  // Video Streaming: Optimal Multi-Quality Strategy (ANDROID_VR + ANDROID + IOS + Progressive + Adaptive)
   ipcMain.handle("video:getStream", async (_event, { videoId }) => {
     try {
       const activeClient = userProfile.isLoggedIn ? await getYT() : await getStreamClient();
@@ -876,110 +876,98 @@ function registerIpcHandlers() {
         }
       }
 
-      // 2. Fetch direct progressive MP4 streams from ANDROID client
+      // 2. Fetch progressive and full adaptive streams (1080p, 720p, 480p, 360p, 240p, 144p + Audio) from ANDROID_VR, ANDROID, IOS
       for (const cl of [guestClient, activeClient]) {
-        if (muxedStreams.length > 0) break;
-        try {
-          const aRes = await cl.actions.execute("/player", {
-            videoId,
-            client: "ANDROID",
-            racyCheckOk: true,
-            contentCheckOk: true,
-          });
-          if (aRes.data?.playabilityStatus?.status === "OK" && aRes.data?.streamingData) {
-            const sd = aRes.data.streamingData;
-            for (const f of sd.formats || []) {
-              if (f.url && f.mimeType && f.mimeType.includes("video")) {
-                muxedStreams.push({
-                  quality: f.qualityLabel || `${f.height}p`,
-                  height: f.height,
-                  fps: f.fps || 30,
-                  url: f.url,
-                  mimeType: f.mimeType,
-                  bitrate: f.bitrate,
-                  muxed: true,
-                });
-              }
-            }
-          }
-        } catch (e) {}
-      }
-
-      // 3. Fallback to basic info / deciphering (handles Web formats, age-restricted, and authenticated videos)
-      if (!hlsUrl || muxedStreams.length === 0) {
-        logToFile(`Checking basic_info decipher stream resolution for ${videoId}...`);
-        for (const cl of [activeClient, guestClient]) {
+        for (const target of ["ANDROID_VR", "ANDROID", "IOS"]) {
           try {
-            const info = await cl.getBasicInfo(videoId);
-            const sd = info?.streaming_data;
-            if (sd) {
-              if (!hlsUrl && (sd.hls_manifest_url || sd.hlsManifestUrl)) {
-                hlsUrl = sd.hls_manifest_url || sd.hlsManifestUrl;
+            const res = await cl.actions.execute("/player", {
+              videoId,
+              client: target,
+              racyCheckOk: true,
+              contentCheckOk: true,
+            });
+            if (res.data?.playabilityStatus?.status === "OK" && res.data?.streamingData) {
+              const sd = res.data.streamingData;
+              if (!hlsUrl && sd.hlsManifestUrl) {
+                hlsUrl = sd.hlsManifestUrl;
               }
 
-              // Decipher ALL progressive formats (ALWAYS decipher n-token to avoid 403 Forbidden)
+              // Muxed progressive formats (has both audio and video)
               for (const f of sd.formats || []) {
-                try {
-                  const streamUrl = typeof f.decipher === "function" ? await f.decipher(cl.session.player) : f.url;
-                  if (streamUrl && !muxedStreams.some((m) => m.url === streamUrl)) {
+                if (f.url && f.mimeType && f.mimeType.includes("video")) {
+                  const q = f.qualityLabel || `${f.height}p`;
+                  if (!muxedStreams.some((m) => m.quality === q)) {
                     muxedStreams.push({
-                      quality: f.quality_label || `${f.height}p`,
+                      quality: q,
                       height: f.height,
                       fps: f.fps || 30,
-                      url: streamUrl,
-                      mimeType: f.mime_type || "video/mp4",
+                      url: f.url,
+                      mimeType: f.mimeType,
                       bitrate: f.bitrate,
                       muxed: true,
                     });
                   }
-                } catch (decErr) {
-                  logToFile("Format decipher error:", decErr.message);
                 }
               }
 
-              // Extract adaptive video streams if available
-              for (const af of sd.adaptive_formats || []) {
-                if (af.mime_type && af.mime_type.includes("video")) {
-                  try {
-                    const u = typeof af.decipher === "function" ? await af.decipher(cl.session.player) : af.url;
-                    if (u && !videoStreams.some((v) => v.url === u)) {
+              // Adaptive formats (1080p, 720p, 480p, 360p, 240p, 144p video + high quality audio)
+              for (const f of sd.adaptiveFormats || []) {
+                if (f.url) {
+                  if (f.mimeType && f.mimeType.includes("video/mp4")) {
+                    const q = f.qualityLabel || `${f.height}p`;
+                    if (!videoStreams.some((v) => v.quality === q)) {
                       videoStreams.push({
-                        quality: af.quality_label || `${af.height}p`,
-                        height: af.height,
-                        fps: af.fps || 30,
-                        url: u,
-                        mimeType: af.mime_type,
-                        bitrate: af.bitrate,
+                        quality: q,
+                        height: f.height,
+                        fps: f.fps || 30,
+                        url: f.url,
+                        mimeType: f.mimeType,
+                        bitrate: f.bitrate,
+                        muxed: false,
                       });
                     }
-                  } catch (e) {}
+                  } else if (f.mimeType && f.mimeType.includes("audio/mp4")) {
+                    audioStreams.push({
+                      bitrate: f.bitrate,
+                      url: f.url,
+                      mimeType: f.mimeType,
+                    });
+                  }
                 }
               }
-
-              if (muxedStreams.length > 0) break;
             }
           } catch (e) {}
+          if (videoStreams.length > 0 && audioStreams.length > 0) break;
         }
+        if (videoStreams.length > 0 && audioStreams.length > 0) break;
       }
 
-      // Sort muxed streams from highest to lowest resolution
+      // Sort formats by resolution / bitrate descending
       muxedStreams.sort((a, b) => (b.height || 0) - (a.height || 0));
       videoStreams.sort((a, b) => (b.height || 0) - (a.height || 0));
+      audioStreams.sort((a, b) => (b.bitrate || 0) - (a.bitrate || 0));
 
-      if (muxedStreams.length > 0) {
+      const bestAudioStream = audioStreams[0]?.url || null;
+
+      if (videoStreams.length > 0) {
+        bestDirectStream = videoStreams[0].url;
+      } else if (muxedStreams.length > 0) {
         bestDirectStream = muxedStreams[0].url;
       }
 
-      if (!hlsUrl && !bestDirectStream && muxedStreams.length === 0) {
+      if (!hlsUrl && !bestDirectStream && muxedStreams.length === 0 && videoStreams.length === 0) {
         throw new Error("Unable to resolve playable stream formats.");
       }
+
+      logToFile(`Resolved stream for ${videoId}: ${videoStreams.length} adaptive video qualities (${videoStreams.map(v => v.quality).join(", ")}), ${muxedStreams.length} muxed, audio: ${Boolean(bestAudioStream)}`);
 
       return {
         ok: true,
         hlsUrl,
         muxedStreams,
         videoStreams,
-        audioStream: audioStreams[0]?.url || null,
+        audioStream: bestAudioStream,
+        audioUrl: bestAudioStream,
         bestDirectStream: bestDirectStream || muxedStreams[0]?.url || null,
       };
     } catch (err) {
@@ -1395,24 +1383,49 @@ function registerIpcHandlers() {
     }
   });
 
+function extractCleanString(val) {
+  if (!val) return "";
+  if (typeof val === "string") return val;
+  if (typeof val.text === "string") return val.text;
+  if (typeof val.text?.text === "string") return val.text.text;
+  if (Array.isArray(val.runs)) return val.runs.map((r) => r.text || "").join("");
+  if (Array.isArray(val.text?.runs)) return val.text.runs.map((r) => r.text || "").join("");
+  if (typeof val.toString === "function") {
+    const s = val.toString();
+    if (s && s !== "[object Object]") return s;
+  }
+  return "";
+}
+
   // Channel Details (Banner, Avatar, Header, Videos, Shorts, Playlists)
   ipcMain.handle("channel:getDetails", async (_event, { channelId }) => {
     try {
       if (!channelId) return { ok: false, error: "Missing channelId" };
       const client = await getYT();
-      const ch = await client.getChannel(channelId);
-      const title = ch.header?.content?.title?.text || ch.header?.content?.title?.toString() || ch.metadata?.title || "Channel";
-      const description = ch.metadata?.description || "";
+
+      let resolvedId = channelId;
+      if (typeof resolvedId === "string" && !resolvedId.startsWith("UC")) {
+        try {
+          const sRes = await client.search(resolvedId, { type: "channel" });
+          if (sRes.channels?.[0]?.id) {
+            resolvedId = sRes.channels[0].id;
+          }
+        } catch (e) {}
+      }
+
+      const ch = await client.getChannel(resolvedId);
+      const title = extractCleanString(ch.header?.content?.title) || extractCleanString(ch.metadata?.title) || "Channel";
+      const description = extractCleanString(ch.metadata?.description) || "";
       const banner = ch.header?.content?.banner?.image?.[0]?.url || null;
       const avatar = ch.header?.content?.image?.avatar?.image?.[0]?.url || ch.metadata?.avatar?.[0]?.url || null;
-      
+
       const rows = ch.header?.content?.metadata?.metadata_rows || [];
-      let handle = ch.metadata?.vanity_channel_url?.replace("http://www.youtube.com/", "")?.replace("https://www.youtube.com/", "") || "";
+      let handle = typeof ch.metadata?.vanity_channel_url === "string" ? ch.metadata.vanity_channel_url.replace("http://www.youtube.com/", "").replace("https://www.youtube.com/", "") : "";
       let subscribers = "";
       let videoCount = "";
       for (const r of rows) {
         for (const p of r.metadata_parts || []) {
-          const txt = p.text?.text || p.text?.toString() || "";
+          const txt = extractCleanString(p.text);
           if (txt.startsWith("@")) handle = txt;
           else if (txt.toLowerCase().includes("sub")) subscribers = txt;
           else if (txt.toLowerCase().includes("video")) videoCount = txt;
@@ -1439,9 +1452,9 @@ function registerIpcHandlers() {
         for (const pl of pRes.playlists || []) {
           playlists.push({
             id: pl.id,
-            title: pl.title?.text || pl.title?.toString() || "Playlist",
+            title: extractCleanString(pl.title) || "Playlist",
             thumbnail: pl.thumbnails?.[0]?.url || (pl.thumbnail_renderer?.image?.[0]?.url) || null,
-            videoCount: pl.video_count?.text || pl.video_count?.toString() || "",
+            videoCount: extractCleanString(pl.video_count) || "",
           });
         }
       } catch (e) {}
@@ -1449,7 +1462,7 @@ function registerIpcHandlers() {
       return {
         ok: true,
         channel: {
-          id: channelId,
+          id: resolvedId,
           title,
           handle,
           description,

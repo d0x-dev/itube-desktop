@@ -51,7 +51,24 @@ export default function ChannelView({ channelId, onSelectVideo, onSelectShort, o
     );
   }
 
-  const { title, handle, description, banner, avatar, subscribers, videoCount, videos = [], shorts = [], playlists = [] } = channelData;
+  const {
+    title,
+    handle,
+    description,
+    banner,
+    avatar,
+    subscribers,
+    videoCount,
+    videos = [],
+    shorts = [],
+    playlists = [],
+  } = channelData;
+
+  const displayTitle = typeof title === "string" ? title : (title?.text || "Channel");
+  const displayHandle = typeof handle === "string" ? handle : (handle?.text || "");
+  const displaySubscribers = typeof subscribers === "string" ? subscribers : (subscribers?.text || "");
+  const displayVideoCount = typeof videoCount === "string" ? videoCount : (videoCount?.text || "");
+  const displayDescription = typeof description === "string" ? description : (description?.text || "");
 
   return (
     <div className="flex-1 overflow-y-auto custom-scrollbar flex flex-col">
@@ -60,7 +77,7 @@ export default function ChannelView({ channelId, onSelectVideo, onSelectShort, o
         <div className="w-full h-44 sm:h-52 md:h-64 overflow-hidden relative bg-neutral-900">
           <img
             src={banner}
-            alt={title}
+            alt={displayTitle}
             referrerPolicy="no-referrer"
             className="w-full h-full object-cover"
           />
@@ -78,12 +95,12 @@ export default function ChannelView({ channelId, onSelectVideo, onSelectShort, o
             {avatar ? (
               <img
                 src={avatar}
-                alt={title}
+                alt={displayTitle}
                 referrerPolicy="no-referrer"
                 className="w-full h-full object-cover"
               />
             ) : (
-              title.charAt(0)
+              displayTitle?.charAt?.(0) || "C"
             )}
           </div>
 
@@ -91,22 +108,22 @@ export default function ChannelView({ channelId, onSelectVideo, onSelectShort, o
           <div className="flex-1 min-w-0 flex flex-col gap-1.5">
             <div className="flex items-center gap-2">
               <h1 className="text-2xl sm:text-3xl font-bold text-white tracking-tight truncate">
-                {title}
+                {displayTitle}
               </h1>
               <CheckCircle2 size={18} className="text-white/60 flex-shrink-0 fill-white/20" />
             </div>
 
             <div className="flex flex-wrap items-center gap-2 text-xs text-white/60 font-medium">
-              {handle && <span>{handle}</span>}
-              {handle && subscribers && <span>•</span>}
-              {subscribers && <span>{subscribers}</span>}
-              {(handle || subscribers) && videoCount && <span>•</span>}
-              {videoCount && <span>{videoCount}</span>}
+              {displayHandle && <span>{displayHandle}</span>}
+              {displayHandle && displaySubscribers && <span>•</span>}
+              {displaySubscribers && <span>{displaySubscribers}</span>}
+              {(displayHandle || displaySubscribers) && displayVideoCount && <span>•</span>}
+              {displayVideoCount && <span>{displayVideoCount}</span>}
             </div>
 
-            {description && (
+            {displayDescription && (
               <p className="text-xs text-white/50 line-clamp-2 mt-1 max-w-3xl leading-relaxed">
-                {description}
+                {displayDescription}
               </p>
             )}
 

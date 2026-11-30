@@ -14,6 +14,7 @@ import PlaylistDetailView from "./components/views/PlaylistDetailView";
 import AlbumDetailView from "./components/views/AlbumDetailView";
 import SettingsVideosView from "./components/views/SettingsVideosView";
 import MusicVideosView from "./components/views/MusicVideosView";
+import ErrorBoundary from "./components/ErrorBoundary";
 import { Maximize2, X, Play } from "lucide-react";
 
 export default function App() {
@@ -133,105 +134,107 @@ export default function App() {
         />
 
         <div className="flex-1 flex flex-col overflow-hidden bg-[#0a0a0d] relative">
-          {activeView === "videos" && (
-            <HomeVideosView
-              onSelectVideo={handleSelectVideo}
-              onSelectShort={handleSelectShort}
-              onSelectChannel={handleSelectChannel}
-              onNavigateToShorts={() => setActiveView("shorts")}
-            />
-          )}
+          <ErrorBoundary onReset={() => setActiveView("videos")}>
+            {activeView === "videos" && (
+              <HomeVideosView
+                onSelectVideo={handleSelectVideo}
+                onSelectShort={handleSelectShort}
+                onSelectChannel={handleSelectChannel}
+                onNavigateToShorts={() => setActiveView("shorts")}
+              />
+            )}
 
-          {activeView === "watch" && activeVideoId && (
-            <WatchView
-              videoId={activeVideoId}
-              onSelectVideo={handleSelectVideo}
-              onSelectChannel={handleSelectChannel}
-            />
-          )}
+            {activeView === "watch" && activeVideoId && (
+              <WatchView
+                videoId={activeVideoId}
+                onSelectVideo={handleSelectVideo}
+                onSelectChannel={handleSelectChannel}
+              />
+            )}
 
-          {activeView === "shorts" && (
-            <ShortsView
-              initialShortId={initialShortId}
-              onSelectChannel={handleSelectChannel}
-            />
-          )}
+            {activeView === "shorts" && (
+              <ShortsView
+                initialShortId={initialShortId}
+                onSelectChannel={handleSelectChannel}
+              />
+            )}
 
-          {activeView === "history" && (
-            <HistoryView
-              onSelectVideo={handleSelectVideo}
-              onSelectChannel={handleSelectChannel}
-            />
-          )}
+            {activeView === "history" && (
+              <HistoryView
+                onSelectVideo={handleSelectVideo}
+                onSelectChannel={handleSelectChannel}
+              />
+            )}
 
-          {activeView === "subscriptions" && (
-            <SubscriptionsView
-              onSelectVideo={handleSelectVideo}
-              onSelectChannel={handleSelectChannel}
-              userProfile={userProfile}
-            />
-          )}
+            {activeView === "subscriptions" && (
+              <SubscriptionsView
+                onSelectVideo={handleSelectVideo}
+                onSelectChannel={handleSelectChannel}
+                userProfile={userProfile}
+              />
+            )}
 
-          {activeView === "liked" && (
-            <LikedVideosView
-              onSelectVideo={handleSelectVideo}
-              onSelectChannel={handleSelectChannel}
-              userProfile={userProfile}
-            />
-          )}
+            {activeView === "liked" && (
+              <LikedVideosView
+                onSelectVideo={handleSelectVideo}
+                onSelectChannel={handleSelectChannel}
+                userProfile={userProfile}
+              />
+            )}
 
-          {activeView === "watchlater" && (
-            <WatchLaterView
-              onSelectVideo={handleSelectVideo}
-              onSelectChannel={handleSelectChannel}
-              userProfile={userProfile}
-            />
-          )}
+            {activeView === "watchlater" && (
+              <WatchLaterView
+                onSelectVideo={handleSelectVideo}
+                onSelectChannel={handleSelectChannel}
+                userProfile={userProfile}
+              />
+            )}
 
-          {activeView === "channel" && (
-            <ChannelView
-              channelId={selectedChannelId || "UCvC4D8onUfXzvjTOM-dBfEA"}
-              onSelectVideo={handleSelectVideo}
-              onSelectShort={handleSelectShort}
-              onSelectPlaylist={handleSelectPlaylist}
-            />
-          )}
+            {activeView === "channel" && (
+              <ChannelView
+                channelId={selectedChannelId || "UCvC4D8onUfXzvjTOM-dBfEA"}
+                onSelectVideo={handleSelectVideo}
+                onSelectShort={handleSelectShort}
+                onSelectPlaylist={handleSelectPlaylist}
+              />
+            )}
 
-          {activeView === "playlists" && (
-            <PlaylistDetailView
-              playlistId={selectedPlaylistId || "PLMC9KNkIncKtPzgY-5rmhvj7fax8fdxoj"}
-              onSelectVideo={handleSelectVideo}
-              onSelectChannel={handleSelectChannel}
-            />
-          )}
+            {activeView === "playlists" && (
+              <PlaylistDetailView
+                playlistId={selectedPlaylistId || "PLMC9KNkIncKtPzgY-5rmhvj7fax8fdxoj"}
+                onSelectVideo={handleSelectVideo}
+                onSelectChannel={handleSelectChannel}
+              />
+            )}
 
-          {activeView === "album" && (
-            <AlbumDetailView
-              albumId={selectedAlbumId}
-              onSelectVideo={handleSelectVideo}
-              onSelectChannel={handleSelectChannel}
-            />
-          )}
+            {activeView === "album" && (
+              <AlbumDetailView
+                albumId={selectedAlbumId}
+                onSelectVideo={handleSelectVideo}
+                onSelectChannel={handleSelectChannel}
+              />
+            )}
 
-          {activeView === "search" && (
-            <SearchVideosView
-              initialQuery={searchQuery}
-              onSelectVideo={handleSelectVideo}
-              onSelectChannel={handleSelectChannel}
-            />
-          )}
+            {activeView === "search" && (
+              <SearchVideosView
+                initialQuery={searchQuery}
+                onSelectVideo={handleSelectVideo}
+                onSelectChannel={handleSelectChannel}
+              />
+            )}
 
-          {activeView === "music" && (
-            <MusicVideosView onOpenCompanionVideo={handleSelectVideo} />
-          )}
+            {activeView === "music" && (
+              <MusicVideosView onOpenCompanionVideo={handleSelectVideo} />
+            )}
 
-          {activeView === "settings" && (
-            <SettingsVideosView
-              userProfile={userProfile}
-              onLogin={handleLogin}
-              onLogout={handleLogout}
-            />
-          )}
+            {activeView === "settings" && (
+              <SettingsVideosView
+                userProfile={userProfile}
+                onLogin={handleLogin}
+                onLogout={handleLogout}
+              />
+            )}
+          </ErrorBoundary>
 
           {/* Floating MiniPlayer when browsing away from Watch View */}
           {miniPlayerId && activeView !== "watch" && (
