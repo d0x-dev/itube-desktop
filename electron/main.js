@@ -1,0 +1,857 @@
+const {
+  app,
+  BrowserWindow,
+  ipcMain,
+  session,
+  shell,
+  safeStorage,
+} = require("electron");
+const path = require("path");
+const fs = require("fs");
+const vm = require("vm");
+const sponsorblock = require("./sponsorblock");
+const downloader = require("./downloader");
+const githubUpdates = require("./githubUpdates");
+const { parseHomePage, parseRadioTracks } = require("./homeFeed");
+const appleArtwork = require("./appleArtwork");
+const ishare = require("./ishare");
+const ishareLan = require("./ishareLan");
+const { AUTO_ORDER, fetchLyricsProvider } = require("./lyricsSources");
+
+let innertubeModule = null;
+async function getInnertube() {
+  if (!innertubeModule) {
+    innertubeModule = await import("youtubei.js");
+  }
+  return innertubeModule;
+}
+
+const APP_USER_MODEL_ID = "com.darkxvenom.itube.desktop";
+app.setName("itube-desktop");
+if (process.platform === "win32") {
+  app.setAppUserModelId?.(APP_USER_MODEL_ID);
+}
+app.commandLine.appendSwitch("disable-blink-features", "AutomationControlled");
+
+let mainWindow = null;
+let authWindow = null;
+let yt = null;
+let initPromise = null;
+let streamClient = null;
+let streamInitPromise = null;
+
+let userProfile = {
+  name: null,
+  email: null,
+  photo: null,
+  isLoggedIn: false,
+};
+
+function logToFile(...args) {
+  const msg = `[${new Date().toISOString()}] ${args.map((a) => (typeof a === "object" ? JSON.stringify(a) : a)).join(" ")}\n`;
+  console.log(...args);
+  try {
+    const logPath = path.join(app.getPath("userData"), "itube.log");
+    fs.appendFileSync(logPath, msg);
+  } catch (e) {}
+}
+
+// ── Cookie & Session Management ──────────────────────────────────────────
+
+function getSessionPaths() {
+  return [path.join(app.getPath("userData"), "itube_session.json")];
+}
+
+function sanitizeAndDeduplicateCookie(rawCookie) {
+  if (!rawCookie || typeof rawCookie !== "string") return "";
+  const pairs = rawCookie.split(";");
+  const map = new Map();
+  for (const p of pairs) {
+    const trimmed = p.trim();
+    if (!trimmed) continue;
+    const eqIdx = trimmed.indexOf("=");
+    if (eqIdx === -1) continue;
+    const k = trimmed.slice(0, eqIdx).trim();
+    const v = trimmed.slice(eqIdx + 1).trim();
+    if (k) map.set(k, v);
+  }
+  return Array.from(map.entries())
+    .map(([k, v]) => `${k}=${v}`)
+    .join("; ");
+}
+
+function loadSavedCookie() {
+  try {
+    for (const sessionFile of getSessionPaths()) {
+      if (fs.existsSync(sessionFile)) {
+        const data = JSON.parse(fs.readFileSync(sessionFile, "utf-8"));
+        if (data.cookie && data.cookie.trim()) {
+          const cleaned = sanitizeAndDeduplicateCookie(data.cookie.trim());
+          logToFile("Loaded session cookie from:", sessionFile);
+          return cleaned;
+        }
+      }
+    }
+  } catch (err) {
+    logToFile("Failed to load saved session cookie:", err);
+  }
+  return "";
+}
+
+function saveCookie(cookieStr) {
+  try {
+    const cleaned = sanitizeAndDeduplicateCookie(cookieStr);
+    const payload = JSON.stringify({ cookie: cleaned, savedAt: Date.now() });
+    for (const sessionFile of getSessionPaths()) {
+      try {
+        fs.mkdirSync(path.dirname(sessionFile), { recursive: true });
+        fs.writeFileSync(sessionFile, payload, "utf-8");
+        logToFile("Saved session cookie to:", sessionFile);
+      } catch (e) {}
+    }
+  } catch (err) {
+    logToFile("Failed to save session cookie:", err);
+  }
+}
+
+function clearSavedCookie() {
+  try {
+    for (const sessionFile of getSessionPaths()) {
+      if (fs.existsSync(sessionFile)) {
+        fs.unlinkSync(sessionFile);
+      }
+    }
+    logToFile("Cleared active session cookies.");
+  } catch (err) {
+    logToFile("Failed to delete session cookie:", err);
+  }
+}
+
+async function syncCookiesToSession(cookieStr) {
+  if (!cookieStr || !cookieStr.trim()) return;
+  try {
+    const authSession = session.fromPartition("persist:google_auth");
+    const pairs = cookieStr.split(";");
+    for (const pair of pairs) {
+      const idx = pair.indexOf("=");
+      if (idx === -1) continue;
+      const name = pair.slice(0, idx).trim();
+      const value = pair.slice(idx + 1).trim();
+      if (!name || !value) continue;
+      try {
+        await authSession.cookies.set({
+          url: "https://www.youtube.com",
+          domain: ".youtube.com",
+          name,
+          value,
+          path: "/",
+          secure: true,
+          httpOnly:
+            name.toLowerCase().includes("sapisid") ||
+            name.toLowerCase().includes("ssid") ||
+            name.startsWith("__Secure"),
+        });
+      } catch (e) {}
+    }
+  } catch (err) {
+    logToFile("Error syncing cookies to partition:", err.message);
+  }
+}
+
+// ── InnerTube YouTube Client ─────────────────────────────────────────────
+
+async function getStreamClient() {
+  if (streamClient) return streamClient;
+  if (!streamInitPromise) {
+    streamInitPromise = (async () => {
+      try {
+        const { Innertube, Platform } = await getInnertube();
+        if (Platform?.shim) {
+          Platform.shim.eval = (data, env) => {
+            const code = typeof data === "object" && data.output ? data.output : data;
+            return vm.runInNewContext(code, env || {});
+          };
+        }
+        streamClient = await Innertube.create();
+        logToFile("Stream client initialized with clean visitorData.");
+        return streamClient;
+      } catch (err) {
+        logToFile("Failed to initialize stream client:", err.message);
+        streamInitPromise = null;
+        throw err;
+      }
+    })();
+  }
+  return streamInitPromise;
+}
+
+function initYouTube(cookie = "") {
+  initPromise = (async () => {
+    try {
+      const cleanCookie = sanitizeAndDeduplicateCookie(cookie);
+      if (cleanCookie) {
+        syncCookiesToSession(cleanCookie).catch(() => {});
+      }
+      const { Innertube, Platform } = await getInnertube();
+      if (Platform?.shim) {
+        Platform.shim.eval = (data, env) => {
+          const code = typeof data === "object" && data.output ? data.output : data;
+          return vm.runInNewContext(code, env || {});
+        };
+      }
+      yt = await Innertube.create({
+        cookie: cleanCookie || undefined,
+      });
+
+      if (cleanCookie) {
+        try {
+          const info = await yt.account.getInfo();
+          userProfile = {
+            name: info.name || "Signed In",
+            email: info.email || "",
+            photo: info.photo?.[0]?.url || null,
+            isLoggedIn: true,
+          };
+        } catch {
+          userProfile.isLoggedIn = true;
+        }
+      } else {
+        userProfile = { name: null, email: null, photo: null, isLoggedIn: false };
+      }
+      return yt;
+    } catch (err) {
+      logToFile("Failed to initialize Innertube:", err.message);
+      initPromise = null;
+      throw err;
+    }
+  })();
+  return initPromise;
+}
+
+async function getYT() {
+  if (yt) return yt;
+  if (initPromise) return initPromise;
+  return initYouTube(loadSavedCookie());
+}
+
+// ── Library & History Persistent Store ───────────────────────────────────
+
+function getLibraryPath() {
+  return path.join(app.getPath("userData"), "itube_library.json");
+}
+
+function readLocalLibrary() {
+  try {
+    const p = getLibraryPath();
+    if (fs.existsSync(p)) {
+      return JSON.parse(fs.readFileSync(p, "utf-8"));
+    }
+  } catch {}
+  return { history: [], likedVideos: [], playlists: [] };
+}
+
+function writeLocalLibrary(data) {
+  try {
+    const p = getLibraryPath();
+    fs.mkdirSync(path.dirname(p), { recursive: true });
+    fs.writeFileSync(p, JSON.stringify(data, null, 2), "utf-8");
+  } catch {}
+}
+
+// ── Main & Auth Windows ──────────────────────────────────────────────────
+
+function createMainWindow() {
+  const isDev = process.argv.includes("--dev");
+  mainWindow = new BrowserWindow({
+    width: 1280,
+    height: 820,
+    minWidth: 960,
+    minHeight: 640,
+    frame: false,
+    titleBarStyle: "hidden",
+    titleBarOverlay: false,
+    backgroundColor: "#08080a",
+    backgroundMaterial: "acrylic",
+    webPreferences: {
+      preload: path.join(__dirname, "preload.js"),
+      contextIsolation: true,
+      nodeIntegration: false,
+      sandbox: false,
+      webSecurity: true,
+    },
+    icon: path.join(__dirname, "../build/icon.ico"),
+  });
+
+  if (isDev) {
+    mainWindow.loadURL("http://localhost:5173");
+  } else {
+    mainWindow.loadFile(path.join(__dirname, "../dist/index.html"));
+  }
+
+  mainWindow.webContents.setWindowOpenHandler(({ url }) => {
+    shell.openExternal(url);
+    return { action: "deny" };
+  });
+
+  mainWindow.on("closed", () => {
+    mainWindow = null;
+  });
+}
+
+function openGoogleSignIn() {
+  if (authWindow && !authWindow.isDestroyed()) {
+    authWindow.focus();
+    return;
+  }
+
+  const authSession = session.fromPartition("persist:google_auth");
+  authWindow = new BrowserWindow({
+    width: 520,
+    height: 680,
+    parent: mainWindow,
+    modal: true,
+    title: "Sign in to YouTube",
+    webPreferences: {
+      session: authSession,
+      nodeIntegration: false,
+      contextIsolation: true,
+    },
+  });
+
+  authWindow.loadURL("https://accounts.google.com/ServiceLogin?service=youtube&continue=https://www.youtube.com");
+
+  const checkCookies = async () => {
+    try {
+      const cookies = await authSession.cookies.get({ domain: ".youtube.com" });
+      const cookieStr = cookies.map((c) => `${c.name}=${c.value}`).join("; ");
+      if (cookieStr.includes("SAPISID") || cookieStr.includes("SID")) {
+        logToFile("Authentication detected valid YouTube cookies!");
+        saveCookie(cookieStr);
+        await initYouTube(cookieStr);
+        if (mainWindow && !mainWindow.isDestroyed()) {
+          mainWindow.webContents.send("auth:changed", userProfile);
+        }
+        if (authWindow && !authWindow.isDestroyed()) {
+          authWindow.close();
+        }
+      }
+    } catch (e) {
+      logToFile("Error checking auth cookies:", e.message);
+    }
+  };
+
+  authWindow.webContents.on("did-navigate", (_event, url) => {
+    if (url.includes("youtube.com")) {
+      setTimeout(checkCookies, 1500);
+    }
+  });
+
+  authWindow.webContents.on("did-finish-load", () => {
+    checkCookies();
+  });
+
+  authWindow.on("closed", () => {
+    authWindow = null;
+  });
+}
+
+// ── Stream URL Deciphering & Format Parsing ──────────────────────────────
+
+function parseDurationSec(durationStr) {
+  if (typeof durationStr === "number") return durationStr;
+  if (!durationStr) return 0;
+  const parts = String(durationStr).split(":").map(Number);
+  if (parts.length === 3) return parts[0] * 3600 + parts[1] * 60 + parts[2];
+  if (parts.length === 2) return parts[0] * 60 + parts[1];
+  return Number(durationStr) || 0;
+}
+
+// ── IPC Handlers ─────────────────────────────────────────────────────────
+
+function registerIpcHandlers() {
+  // Window Controls
+  ipcMain.on("window:minimize", () => mainWindow?.minimize());
+  ipcMain.on("window:maximize", () => {
+    if (mainWindow?.isMaximized()) mainWindow.unmaximize();
+    else mainWindow?.maximize();
+  });
+  ipcMain.on("window:close", () => mainWindow?.close());
+  ipcMain.on("window:fullscreen", () => mainWindow?.setFullScreen(!mainWindow.isFullScreen()));
+  ipcMain.handle("window:setAlwaysOnTop", (_event, flag) => {
+    mainWindow?.setAlwaysOnTop(Boolean(flag));
+    return true;
+  });
+
+  // Auth Controls
+  ipcMain.handle("auth:login", async () => {
+    openGoogleSignIn();
+    return true;
+  });
+  ipcMain.handle("auth:logout", async () => {
+    clearSavedCookie();
+    userProfile = { name: null, email: null, photo: null, isLoggedIn: false };
+    await initYouTube("");
+    mainWindow?.webContents.send("auth:changed", userProfile);
+    return true;
+  });
+  ipcMain.handle("auth:status", async () => userProfile);
+
+  // Video Streaming & Details
+  ipcMain.handle("video:getDetails", async (_event, videoId) => {
+    try {
+      const client = await getYT();
+      const sc = await getStreamClient();
+      let info = null;
+      try {
+        info = await client.getInfo(videoId);
+      } catch {
+        info = await sc.getInfo(videoId);
+      }
+
+      const basic = info.basic_info || {};
+      const primary = info.primary_info || {};
+      const secondary = info.secondary_info || {};
+
+      // Extract chapters if present
+      let chapters = [];
+      try {
+        const markers = info.player_overlays?.decorated_player_bar_renderer?.player_bar?.markers_map;
+        if (markers && Array.isArray(markers)) {
+          for (const m of markers) {
+            if (m.value?.chapters) {
+              chapters = m.value.chapters.map((c) => ({
+                title: c.chapter_renderer?.title?.toString() || "",
+                startSec: (c.chapter_renderer?.time_range_start_millis || 0) / 1000,
+                thumbnail: c.chapter_renderer?.thumbnail?.thumbnails?.[0]?.url || null,
+              }));
+            }
+          }
+        }
+      } catch {}
+
+      // Extract captions/subtitles
+      const captions = (basic.captions?.caption_tracks || []).map((c) => ({
+        name: c.name?.toString() || "Default",
+        languageCode: c.language_code || "",
+        baseUrl: c.base_url || "",
+        isAutoGenerated: Boolean(c.kind === "asr"),
+      }));
+
+      // Related recommendations
+      const related = [];
+      try {
+        const watchNext = info.watch_next_feed;
+        if (watchNext && Array.isArray(watchNext)) {
+          for (const item of watchNext) {
+            if (item.type === "CompactVideo" || item.id) {
+              related.push({
+                id: item.id || item.video_id,
+                title: item.title?.toString() || "",
+                channel: item.author?.name || item.short_byline_text?.toString() || "",
+                thumbnail: item.thumbnails?.[0]?.url || item.thumbnail?.[0]?.url || `https://i.ytimg.com/vi/${item.id}/hqdefault.jpg`,
+                duration: item.duration?.seconds || parseDurationSec(item.length_text?.toString()),
+                views: item.short_view_count?.toString() || item.view_count?.toString() || "",
+              });
+            }
+          }
+        }
+      } catch {}
+
+      return {
+        ok: true,
+        details: {
+          id: videoId,
+          title: basic.title || "",
+          channel: basic.author || "",
+          channelId: basic.channel_id || "",
+          description: basic.short_description || primary.description?.toString() || "",
+          views: basic.view_count || 0,
+          likes: primary.menu?.top_level_buttons?.find((b) => b.like_button_payload)?.like_count || 0,
+          durationSec: basic.duration || 0,
+          thumbnail: basic.thumbnail?.[0]?.url || `https://i.ytimg.com/vi/${videoId}/maxresdefault.jpg`,
+          chapters,
+          captions,
+          related: related.slice(0, 24),
+        },
+      };
+    } catch (err) {
+      logToFile("Error getting video details:", err.message);
+      return { ok: false, error: err.message };
+    }
+  });
+
+  ipcMain.handle("video:getStream", async (_event, { videoId, quality = "auto" }) => {
+    try {
+      const sc = await getStreamClient();
+      let streamData = null;
+
+      // Primary client try: ANDROID / IOS / WEB
+      const clients = ["ANDROID", "IOS", "WEB"];
+      for (const client of clients) {
+        try {
+          const res = await sc.actions.execute("/player", { videoId, client });
+          if (res.data?.playabilityStatus?.status === "OK" && res.data?.streamingData) {
+            streamData = res.data.streamingData;
+            break;
+          }
+        } catch {}
+      }
+
+      if (!streamData) {
+        const info = await sc.getInfo(videoId);
+        streamData = info.streaming_data;
+      }
+
+      if (!streamData) {
+        throw new Error("Streaming data unavailable for this video.");
+      }
+
+      const hlsUrl = streamData.hlsManifestUrl || null;
+      const formats = streamData.formats || [];
+      const adaptiveFormats = streamData.adaptiveFormats || [];
+
+      // Muxed video+audio streams (usually 720p and 360p)
+      const muxedStreams = formats
+        .filter((f) => f.mimeType && f.mimeType.includes("video") && f.url)
+        .map((f) => ({
+          quality: f.qualityLabel || `${f.height}p`,
+          height: f.height,
+          fps: f.fps || 30,
+          url: f.url,
+          mimeType: f.mimeType,
+          bitrate: f.bitrate,
+          muxed: true,
+        }));
+
+      // High quality adaptive video streams (1080p, 1440p, 4K)
+      const videoStreams = adaptiveFormats
+        .filter((f) => f.mimeType && f.mimeType.includes("video") && f.url)
+        .map((f) => ({
+          quality: f.qualityLabel || `${f.height}p`,
+          height: f.height,
+          fps: f.fps || 30,
+          url: f.url,
+          mimeType: f.mimeType,
+          bitrate: f.bitrate,
+          muxed: false,
+        }))
+        .sort((a, b) => (b.height || 0) - (a.height || 0));
+
+      // Audio stream
+      const audioStreams = adaptiveFormats
+        .filter((f) => f.mimeType && f.mimeType.includes("audio") && f.url)
+        .map((f) => ({
+          bitrate: f.bitrate,
+          url: f.url,
+          mimeType: f.mimeType,
+        }))
+        .sort((a, b) => (b.bitrate || 0) - (a.bitrate || 0));
+
+      return {
+        ok: true,
+        hlsUrl,
+        muxedStreams,
+        videoStreams,
+        audioStream: audioStreams[0] || null,
+        bestDirectStream: muxedStreams[0]?.url || videoStreams[0]?.url || null,
+      };
+    } catch (err) {
+      logToFile("Error getting video stream:", err.message);
+      return { ok: false, error: err.message };
+    }
+  });
+
+  // Video Comments
+  ipcMain.handle("video:getComments", async (_event, videoId) => {
+    try {
+      const client = await getYT();
+      const commentsData = await client.getComments(videoId);
+      const comments = (commentsData.contents || []).map((c) => ({
+        id: c.comment_id,
+        author: c.author?.name || "Viewer",
+        avatar: c.author?.thumbnails?.[0]?.url || null,
+        text: c.content?.toString() || "",
+        likes: c.like_count || 0,
+        published: c.published?.toString() || "",
+        replyCount: c.reply_count || 0,
+      }));
+      return { ok: true, comments };
+    } catch (err) {
+      return { ok: false, comments: [], error: err.message };
+    }
+  });
+
+  // Feeds: Home, Trending, Subscriptions
+  ipcMain.handle("feed:getHome", async () => {
+    try {
+      const client = await getYT();
+      const home = await client.getHomeFeed();
+      const videos = [];
+      for (const item of home.videos || []) {
+        if (item.id && item.title) {
+          videos.push({
+            id: item.id,
+            title: item.title?.toString() || "",
+            channel: item.author?.name || "",
+            channelId: item.author?.id || "",
+            thumbnail: item.thumbnails?.[0]?.url || `https://i.ytimg.com/vi/${item.id}/hqdefault.jpg`,
+            avatar: item.author?.thumbnails?.[0]?.url || null,
+            duration: item.duration?.seconds || parseDurationSec(item.length_text?.toString()),
+            durationText: item.duration?.text || "",
+            views: item.short_view_count?.toString() || "",
+            uploaded: item.published?.toString() || "",
+            isShort: Boolean(item.duration?.seconds && item.duration.seconds <= 60),
+          });
+        }
+      }
+      return { ok: true, videos };
+    } catch (err) {
+      logToFile("Error getting home feed:", err.message);
+      return { ok: false, videos: [], error: err.message };
+    }
+  });
+
+  ipcMain.handle("feed:getTrending", async () => {
+    try {
+      const client = await getYT();
+      const trending = await client.getTrending();
+      const videos = [];
+      const items = trending.videos || trending.now?.videos || [];
+      for (const item of items) {
+        if (item.id && item.title) {
+          videos.push({
+            id: item.id,
+            title: item.title?.toString() || "",
+            channel: item.author?.name || "",
+            thumbnail: item.thumbnails?.[0]?.url || `https://i.ytimg.com/vi/${item.id}/hqdefault.jpg`,
+            duration: item.duration?.seconds || parseDurationSec(item.length_text?.toString()),
+            views: item.short_view_count?.toString() || "",
+            uploaded: item.published?.toString() || "",
+          });
+        }
+      }
+      return { ok: true, videos };
+    } catch (err) {
+      return { ok: false, videos: [], error: err.message };
+    }
+  });
+
+  ipcMain.handle("feed:getSubscriptions", async () => {
+    try {
+      const client = await getYT();
+      if (!userProfile.isLoggedIn) {
+        return { ok: false, requiresAuth: true, videos: [] };
+      }
+      const subs = await client.getSubscriptionsFeed();
+      const videos = (subs.videos || []).map((item) => ({
+        id: item.id,
+        title: item.title?.toString() || "",
+        channel: item.author?.name || "",
+        thumbnail: item.thumbnails?.[0]?.url || `https://i.ytimg.com/vi/${item.id}/hqdefault.jpg`,
+        duration: item.duration?.seconds || 0,
+        uploaded: item.published?.toString() || "",
+      }));
+      return { ok: true, videos };
+    } catch (err) {
+      return { ok: false, videos: [], error: err.message };
+    }
+  });
+
+  // iShorts Feed
+  ipcMain.handle("shorts:getFeed", async () => {
+    try {
+      const client = await getYT();
+      const searchRes = await client.search("#shorts", { type: "video" });
+      const shorts = [];
+      for (const item of searchRes.videos || []) {
+        if (item.id) {
+          shorts.push({
+            id: item.id,
+            title: item.title?.toString() || "",
+            channel: item.author?.name || "",
+            channelAvatar: item.author?.thumbnails?.[0]?.url || null,
+            thumbnail: item.thumbnails?.[0]?.url || `https://i.ytimg.com/vi/${item.id}/frame0.jpg`,
+            views: item.short_view_count?.toString() || "",
+          });
+        }
+      }
+      return { ok: true, shorts };
+    } catch (err) {
+      return { ok: false, shorts: [], error: err.message };
+    }
+  });
+
+  // Search & Suggestions
+  ipcMain.handle("search:getSuggestions", async (_event, query) => {
+    if (!query || !query.trim()) return [];
+    try {
+      const client = await getYT();
+      return await client.getSearchSuggestions(query);
+    } catch {
+      return [];
+    }
+  });
+
+  ipcMain.handle("search:query", async (_event, { query, filter = "all" }) => {
+    try {
+      const client = await getYT();
+      let searchFilter = undefined;
+      if (filter === "video") searchFilter = { type: "video" };
+      else if (filter === "channel") searchFilter = { type: "channel" };
+      else if (filter === "playlist") searchFilter = { type: "playlist" };
+
+      const result = await client.search(query, searchFilter);
+      const items = [];
+
+      for (const v of result.videos || []) {
+        items.push({
+          type: "video",
+          id: v.id,
+          title: v.title?.toString() || "",
+          channel: v.author?.name || "",
+          thumbnail: v.thumbnails?.[0]?.url || `https://i.ytimg.com/vi/${v.id}/hqdefault.jpg`,
+          duration: v.duration?.seconds || 0,
+          views: v.short_view_count?.toString() || "",
+          uploaded: v.published?.toString() || "",
+        });
+      }
+
+      for (const c of result.channels || []) {
+        items.push({
+          type: "channel",
+          id: c.id,
+          title: c.author?.name || "",
+          thumbnail: c.thumbnails?.[0]?.url || null,
+          subscribers: c.subscribers?.toString() || "",
+        });
+      }
+
+      return { ok: true, results: items };
+    } catch (err) {
+      return { ok: false, results: [], error: err.message };
+    }
+  });
+
+  // SponsorBlock
+  ipcMain.handle("sponsorblock:getSegments", async (_event, videoId) => {
+    return await sponsorblock.getSegments(videoId);
+  });
+
+  // Downloader
+  ipcMain.handle("download:start", async (_event, { id, url, title, ext }) => {
+    return downloader.startDownload({
+      id,
+      url,
+      title,
+      ext,
+      onProgress: (progress) => {
+        mainWindow?.webContents.send("download:progress", progress);
+      },
+    });
+  });
+
+  ipcMain.handle("download:cancel", async (_event, id) => {
+    return downloader.cancelDownload(id);
+  });
+
+  // Library & History Local Store
+  ipcMain.handle("library:get", async () => {
+    return readLocalLibrary();
+  });
+
+  ipcMain.handle("library:addToHistory", async (_event, item) => {
+    const lib = readLocalLibrary();
+    lib.history = [item, ...lib.history.filter((h) => h.id !== item.id)].slice(0, 200);
+    writeLocalLibrary(lib);
+    return true;
+  });
+
+  ipcMain.handle("library:clearHistory", async () => {
+    const lib = readLocalLibrary();
+    lib.history = [];
+    writeLocalLibrary(lib);
+    return true;
+  });
+
+  ipcMain.handle("library:toggleLike", async (_event, item) => {
+    const lib = readLocalLibrary();
+    const exists = lib.likedVideos.some((v) => v.id === item.id);
+    if (exists) {
+      lib.likedVideos = lib.likedVideos.filter((v) => v.id !== item.id);
+    } else {
+      lib.likedVideos.unshift(item);
+    }
+    writeLocalLibrary(lib);
+    return !exists;
+  });
+
+  // iMusic & Lyrics Compatibility Handlers
+  ipcMain.handle("yt:getSongStream", async (_event, request) => {
+    const videoId = typeof request === "string" ? request : request?.videoId;
+    try {
+      const sc = await getStreamClient();
+      const clients = ["VISIONOS", "ANDROID_VR", "IOS"];
+      for (const client of clients) {
+        try {
+          const res = await sc.actions.execute("/player", { videoId, client });
+          if (res.data?.playabilityStatus?.status === "OK") {
+            const formats = res.data?.streamingData?.adaptiveFormats || res.data?.streamingData?.formats || [];
+            const audioFormats = formats.filter((f) => f.mimeType && f.mimeType.includes("audio"));
+            if (audioFormats.length > 0) {
+              audioFormats.sort((a, b) => (b.bitrate || 0) - (a.bitrate || 0));
+              const best = audioFormats[0];
+              if (best.url) {
+                return {
+                  streamUrl: best.url,
+                  format: {
+                    container: best.mimeType.split(";")[0],
+                    codec: best.mimeType,
+                    bitrate: best.bitrate,
+                  },
+                };
+              }
+            }
+          }
+        } catch {}
+      }
+      return { streamUrl: null, error: "Audio stream not found" };
+    } catch (err) {
+      return { streamUrl: null, error: err.message };
+    }
+  });
+
+  ipcMain.handle("yt:getLyrics", async (_event, videoId, metadata) => {
+    try {
+      for (const provider of AUTO_ORDER) {
+        try {
+          const res = await fetchLyricsProvider(provider, videoId, metadata);
+          if (res && res.lyrics) return res;
+        } catch {}
+      }
+      return null;
+    } catch {
+      return null;
+    }
+  });
+}
+
+// ── App Lifecycle ────────────────────────────────────────────────────────
+
+app.whenReady().then(async () => {
+  registerIpcHandlers();
+  const savedCookie = loadSavedCookie();
+  initYouTube(savedCookie);
+  createMainWindow();
+
+  app.on("activate", () => {
+    if (BrowserWindow.getAllWindows().length === 0) {
+      createMainWindow();
+    }
+  });
+});
+
+app.on("window-all-closed", () => {
+  if (process.platform !== "darwin") {
+    app.quit();
+  }
+});
