@@ -1,4 +1,4 @@
-import React, { useEffect, useRef, useState, useCallback } from "react";
+import React, { useEffect, useRef, useState } from "react";
 import Hls from "hls.js";
 import {
   Play,
@@ -8,11 +8,8 @@ import {
   Maximize,
   Minimize,
   Settings,
-  Subtitles,
-  SkipForward,
-  RotateCcw,
-  PictureInPicture,
   Tv,
+  PictureInPicture,
 } from "lucide-react";
 
 export default function VideoPlayer({
@@ -43,18 +40,15 @@ export default function VideoPlayer({
   const [segments, setSegments] = useState([]);
   const [skipNotice, setSkipNotice] = useState(null);
   const [isLoading, setIsLoading] = useState(true);
-  const [captions, setCaptions] = useState([]);
-  const [activeCaption, setActiveCaption] = useState(null);
-  const [captionText, setCaptionText] = useState("");
+  const [playbackError, setPlaybackError] = useState(null);
 
   const controlsTimeoutRef = useRef(null);
 
-  // Load stream & SponsorBlock segments
   useEffect(() => {
     if (!videoId) return;
     setIsLoading(true);
+    setPlaybackError(null);
     setCurrentTime(0);
-    setCaptionText("");
 
     let isMounted = true;
 
@@ -65,11 +59,10 @@ export default function VideoPlayer({
           if (isMounted && Array.isArray(segs)) setSegments(segs);
         });
 
-        // Fetch video details for chapters & captions
+        // Fetch video details for chapters
         window.api?.video?.getDetails(videoId).then((res) => {
           if (isMounted && res?.ok && res.details) {
             setChapters(res.details.chapters || []);
-            setCaptions(res.details.captions || []);
           }
         });
 
@@ -77,42 +70,73 @@ export default function VideoPlayer({
         const streamData = await window.api?.video?.getStream({ videoId });
         if (!isMounted) return;
 
-        if (videoRef.current) {
-          if (hlsRef.current) {
-            hlsRef.current.destroy();
-            hlsRef.current = null;
-          }
+        if (!streamData?.ok && !streamData?.bestDirectStream && !streamData?.hlsUrl) {
+          throw new Error(streamData?.error || "Stream unavailable");
+        }
 
-          if (streamData?.hlsUrl && Hls.isSupported()) {
-            const hls = new Hls({
-              enableWorker: true,
-              lowLatencyMode: true,
+        const video = videoRef.current;
+        if (!video) return;
+
+        if (hlsRef.current) {
+          hlsRef.current.destroy();
+          hlsRef.current = null;
+        }
+
+        const fallbackToDirect = () => {
+          const direct = streamData.bestDirectStream || streamData.muxedStreams?.[0]?.url || streamData.videoStreams?.[0]?.url;
+          if (direct && video) {
+            video.src = direct;
+            video.play().catch(() => {
+              video.muted = true;
+              video.play().catch(() => {});
             });
-            hlsRef.current = hls;
-            hls.loadSource(streamData.hlsUrl);
-            hls.attachMedia(videoRef.current);
-            hls.on(Hls.Events.MANIFEST_PARSED, (_, data) => {
-              const qList = (data.levels || []).map((l, i) => ({
-                index: i,
-                label: `${l.height}p`,
-                height: l.height,
-              }));
-              setQualities(qList);
-              videoRef.current?.play().catch(() => {});
-            });
-          } else if (streamData?.bestDirectStream) {
-            videoRef.current.src = streamData.bestDirectStream;
-            videoRef.current.play().catch(() => {});
             const qList = (streamData.muxedStreams || []).map((s, i) => ({
               index: i,
               label: s.quality || `${s.height}p`,
               url: s.url,
             }));
             setQualities(qList);
+          } else {
+            setPlaybackError("Unable to play stream format.");
           }
+        };
+
+        if (streamData?.hlsUrl && Hls.isSupported()) {
+          const hls = new Hls({
+            enableWorker: true,
+            lowLatencyMode: true,
+          });
+          hlsRef.current = hls;
+          hls.loadSource(streamData.hlsUrl);
+          hls.attachMedia(video);
+
+          hls.on(Hls.Events.MANIFEST_PARSED, (_, data) => {
+            const qList = (data.levels || []).map((l, i) => ({
+              index: i,
+              label: `${l.height}p`,
+              height: l.height,
+            }));
+            setQualities(qList);
+            video.play().catch(() => {
+              video.muted = true;
+              video.play().catch(() => {});
+            });
+          });
+
+          hls.on(Hls.Events.ERROR, (_, errData) => {
+            if (errData.fatal) {
+              console.warn("HLS fatal error, falling back to direct stream:", errData.details);
+              hls.destroy();
+              hlsRef.current = null;
+              fallbackToDirect();
+            }
+          });
+        } else {
+          fallbackToDirect();
         }
       } catch (err) {
         console.error("Failed to load video stream:", err);
+        if (isMounted) setPlaybackError(err.message || "Failed to load video");
       } finally {
         if (isMounted) setIsLoading(false);
       }
@@ -317,8 +341,28 @@ export default function VideoPlayer({
         onEnded={onEnded}
       />
 
+      {/* Playback Error overlay */}
+      {playbackError && (
+        <div className="absolute inset-0 z-20 flex flex-col items-center justify-center bg-black/80 backdrop-blur-md p-6 text-center">
+          <p className="text-red-400 text-sm font-semibold mb-2">{playbackError}</p>
+          <button
+            onClick={() => {
+              setPlaybackError(null);
+              setIsLoading(true);
+              if (videoRef.current) {
+                videoRef.current.load();
+                videoRef.current.play().catch(() => {});
+              }
+            }}
+            className="px-4 py-1.5 rounded-full bg-white/10 hover:bg-white/20 text-xs font-semibold text-white"
+          >
+            Retry Playback
+          </button>
+        </div>
+      )}
+
       {/* Loading Spinner */}
-      {isLoading && (
+      {isLoading && !playbackError && (
         <div className="absolute inset-0 z-20 flex items-center justify-center bg-black/40 backdrop-blur-sm pointer-events-none">
           <div className="w-12 h-12 border-4 border-red-500/30 border-t-red-500 rounded-full animate-spin" />
         </div>

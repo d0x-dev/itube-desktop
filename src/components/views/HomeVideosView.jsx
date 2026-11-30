@@ -1,5 +1,5 @@
 import React, { useEffect, useState } from "react";
-import { Flame, Compass, Sparkles, Music, Gamepad2, Radio } from "lucide-react";
+import { Flame, Compass, Music, Gamepad2, Radio } from "lucide-react";
 
 export default function HomeVideosView({ onSelectVideo }) {
   const [videos, setVideos] = useState([]);
@@ -16,17 +16,40 @@ export default function HomeVideosView({ onSelectVideo }) {
 
   useEffect(() => {
     setIsLoading(true);
-    if (activeChip === "Trending") {
-      window.api?.feed?.getTrending().then((res) => {
-        if (res?.ok) setVideos(res.videos || []);
-        setIsLoading(false);
-      });
-    } else {
-      window.api?.feed?.getHome().then((res) => {
-        if (res?.ok) setVideos(res.videos || []);
-        setIsLoading(false);
-      });
+    let isMounted = true;
+
+    async function loadFeed() {
+      try {
+        let res;
+        if (activeChip === "Trending") {
+          res = await window.api?.feed?.getTrending();
+        } else if (activeChip === "Music") {
+          res = await window.api?.search?.query({ query: "Top music videos", filter: "video" });
+          if (res?.ok) res = { ok: true, videos: res.results };
+        } else if (activeChip === "Gaming") {
+          res = await window.api?.search?.query({ query: "Trending gaming", filter: "video" });
+          if (res?.ok) res = { ok: true, videos: res.results };
+        } else if (activeChip === "Live") {
+          res = await window.api?.search?.query({ query: "Live streams", filter: "video" });
+          if (res?.ok) res = { ok: true, videos: res.results };
+        } else {
+          res = await window.api?.feed?.getHome();
+        }
+
+        if (isMounted && res?.ok) {
+          setVideos(res.videos || []);
+        }
+      } catch (e) {
+        console.error("Failed to load feed:", e);
+      } finally {
+        if (isMounted) setIsLoading(false);
+      }
     }
+
+    loadFeed();
+    return () => {
+      isMounted = false;
+    };
   }, [activeChip]);
 
   return (
@@ -82,10 +105,15 @@ export default function HomeVideosView({ onSelectVideo }) {
               className="group flex flex-col gap-3 cursor-pointer"
             >
               {/* Thumbnail Container */}
-              <div className="relative w-full aspect-video rounded-2xl overflow-hidden bg-neutral-900 border border-white/5 group-hover:border-white/15 transition-all shadow-md group-hover:shadow-2xl">
+              <div className="relative w-full aspect-video rounded-2xl overflow-hidden bg-neutral-900 border border-white/5 group-hover:border-white/15 transition-all shadow-md group-hover:shadow-2xl flex items-center justify-center">
                 <img
-                  src={v.thumbnail}
+                  src={v.thumbnail || `https://i.ytimg.com/vi/${v.id}/hqdefault.jpg`}
                   alt={v.title}
+                  referrerPolicy="no-referrer"
+                  onError={(e) => {
+                    e.target.onerror = null;
+                    e.target.src = `https://i.ytimg.com/vi/${v.id}/hqdefault.jpg`;
+                  }}
                   className="w-full h-full object-cover group-hover:scale-105 transition-transform duration-300"
                   loading="lazy"
                 />
@@ -106,7 +134,12 @@ export default function HomeVideosView({ onSelectVideo }) {
               <div className="flex gap-3 px-0.5">
                 <div className="w-9 h-9 rounded-full bg-neutral-800 border border-white/10 overflow-hidden flex items-center justify-center text-xs font-bold text-white flex-shrink-0">
                   {v.avatar ? (
-                    <img src={v.avatar} alt="" className="w-full h-full object-cover" />
+                    <img
+                      src={v.avatar}
+                      alt=""
+                      referrerPolicy="no-referrer"
+                      className="w-full h-full object-cover"
+                    />
                   ) : (
                     v.channel?.charAt(0) || "Y"
                   )}
@@ -115,7 +148,7 @@ export default function HomeVideosView({ onSelectVideo }) {
                   <h3 className="text-sm font-semibold text-white/95 line-clamp-2 leading-snug group-hover:text-red-400 transition-colors">
                     {v.title}
                   </h3>
-                  <p className="text-xs text-white/60 truncate mt-1">{v.channel}</p>
+                  <p className="text-xs text-white/60 truncate mt-1 font-medium">{v.channel}</p>
                   <p className="text-[11px] text-white/40 mt-0.5">
                     {v.views && `${v.views}`} {v.uploaded && `• ${v.uploaded}`}
                   </p>

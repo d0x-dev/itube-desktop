@@ -8,7 +8,6 @@ import {
   Volume2,
   VolumeX,
   Play,
-  Pause,
   Music2,
 } from "lucide-react";
 
@@ -26,12 +25,15 @@ export default function ShortsView() {
   const videoRef = useRef(null);
 
   useEffect(() => {
-    // Load shorts feed
+    let isMounted = true;
     window.api?.shorts?.getFeed().then((res) => {
-      if (res?.ok && res.shorts?.length) {
+      if (isMounted && res?.ok && res.shorts?.length) {
         setShorts(res.shorts);
       }
     });
+    return () => {
+      isMounted = false;
+    };
   }, []);
 
   const currentShort = shorts[currentIndex] || null;
@@ -46,9 +48,11 @@ export default function ShortsView() {
     let isMounted = true;
     window.api?.video?.getStream({ videoId: currentShort.id }).then((res) => {
       if (!isMounted) return;
-      const url = res?.bestDirectStream || res?.muxedStreams?.[0]?.url;
+      const url = res?.bestDirectStream || res?.muxedStreams?.[0]?.url || res?.videoStreams?.[0]?.url;
       setStreamUrl(url);
       setIsLoading(false);
+    }).catch(() => {
+      if (isMounted) setIsLoading(false);
     });
 
     // Check liked state
@@ -59,7 +63,7 @@ export default function ShortsView() {
 
     // Fetch comments
     window.api?.video?.getComments(currentShort.id).then((res) => {
-      if (isMounted && res?.ok) setComments(res.comments);
+      if (isMounted && res?.ok) setComments(res.comments || []);
     });
 
     return () => {
@@ -133,7 +137,7 @@ export default function ShortsView() {
   return (
     <div
       onWheel={handleWheel}
-      className="flex-1 flex items-center justify-center relative overflow-hidden bg-black/90 p-4 select-none"
+      className="flex-1 flex items-center justify-center relative overflow-hidden bg-black/95 p-4 select-none"
     >
       {/* Navigation Arrows (Desktop overlay) */}
       <div className="absolute right-8 top-1/2 -translate-y-1/2 flex flex-col gap-4 z-40">
@@ -177,8 +181,9 @@ export default function ShortsView() {
           />
         ) : (
           <img
-            src={currentShort?.thumbnail}
+            src={currentShort?.thumbnail || `https://i.ytimg.com/vi/${currentShort?.id}/hqdefault.jpg`}
             alt=""
+            referrerPolicy="no-referrer"
             className="w-full h-full object-cover blur-sm brightness-75"
           />
         )}
@@ -218,17 +223,22 @@ export default function ShortsView() {
         <div className="absolute inset-x-0 bottom-0 p-5 bg-gradient-to-t from-black/90 via-black/40 to-transparent z-30 flex flex-col gap-3">
           {/* Channel info */}
           <div className="flex items-center gap-3">
-            <div className="w-9 h-9 rounded-full bg-neutral-800 border border-white/20 overflow-hidden flex items-center justify-center text-xs font-bold text-white">
+            <div className="w-9 h-9 rounded-full bg-neutral-800 border border-white/20 overflow-hidden flex items-center justify-center text-xs font-bold text-white flex-shrink-0">
               {currentShort?.channelAvatar ? (
-                <img src={currentShort.channelAvatar} alt="" className="w-full h-full object-cover" />
+                <img
+                  src={currentShort.channelAvatar}
+                  alt=""
+                  referrerPolicy="no-referrer"
+                  className="w-full h-full object-cover"
+                />
               ) : (
                 currentShort?.channel?.charAt(0) || "U"
               )}
             </div>
-            <span className="text-sm font-semibold text-white drop-shadow">
+            <span className="text-sm font-semibold text-white drop-shadow truncate">
               @{currentShort?.channel || "creator"}
             </span>
-            <button className="ml-auto px-3 py-1 rounded-full bg-red-600 hover:bg-red-700 text-white text-xs font-bold transition-all shadow-md">
+            <button className="ml-auto px-3 py-1 rounded-full bg-red-600 hover:bg-red-700 text-white text-xs font-bold transition-all shadow-md flex-shrink-0">
               Subscribe
             </button>
           </div>

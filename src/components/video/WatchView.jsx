@@ -4,7 +4,6 @@ import {
   ThumbsUp,
   Share2,
   Download,
-  BookmarkPlus,
   MessageSquare,
   ListVideo,
   ChevronDown,
@@ -140,16 +139,16 @@ export default function WatchView({ videoId, onSelectVideo }) {
           <div className="flex flex-wrap items-center justify-between gap-4 pb-4 border-b border-white/10">
             {/* Channel Info */}
             <div className="flex items-center gap-3.5">
-              <div className="w-11 h-11 rounded-full bg-neutral-800 border border-white/10 flex items-center justify-center font-bold text-sm text-white/90 overflow-hidden">
+              <div className="w-11 h-11 rounded-full bg-neutral-800 border border-white/10 flex items-center justify-center font-bold text-sm text-white/90 overflow-hidden flex-shrink-0">
                 {details?.channel ? details.channel.charAt(0) : "Y"}
               </div>
-              <div>
-                <h3 className="font-semibold text-white/95 text-base hover:text-white transition-colors cursor-pointer">
+              <div className="min-w-0">
+                <h3 className="font-semibold text-white/95 text-base hover:text-white transition-colors cursor-pointer truncate">
                   {details?.channel || "Channel"}
                 </h3>
                 <p className="text-xs text-white/50">Verified Creator</p>
               </div>
-              <button className="ml-3 px-4 py-1.5 rounded-full bg-white text-black text-xs font-semibold hover:bg-white/90 transition-all">
+              <button className="ml-3 px-4 py-1.5 rounded-full bg-white text-black text-xs font-semibold hover:bg-white/90 transition-all flex-shrink-0">
                 Subscribe
               </button>
             </div>
@@ -220,7 +219,7 @@ export default function WatchView({ videoId, onSelectVideo }) {
             </button>
           </div>
 
-          {/* Mobile/Narrow tabs for Comments & Chapters */}
+          {/* Tabs for Comments & Chapters */}
           <div className="flex items-center gap-4 border-b border-white/10 pt-2">
             <button
               onClick={() => setActiveTab("comments")}
@@ -255,11 +254,12 @@ export default function WatchView({ videoId, onSelectVideo }) {
                     <img
                       src={c.avatar || "https://i.ytimg.com/vi/default/hqdefault.jpg"}
                       alt={c.author}
-                      className="w-8 h-8 rounded-full object-cover bg-neutral-800"
+                      referrerPolicy="no-referrer"
+                      className="w-8 h-8 rounded-full object-cover bg-neutral-800 flex-shrink-0"
                     />
-                    <div className="flex-1">
+                    <div className="flex-1 min-w-0">
                       <div className="flex items-center gap-2 text-xs text-white/60 mb-1">
-                        <span className="font-semibold text-white/90">{c.author}</span>
+                        <span className="font-semibold text-white/90 truncate">{c.author}</span>
                         <span>{c.published}</span>
                       </div>
                       <p className="text-white/80 leading-relaxed text-xs md:text-sm whitespace-pre-wrap">{c.text}</p>
@@ -286,7 +286,14 @@ export default function WatchView({ videoId, onSelectVideo }) {
                   className="flex items-center gap-3 p-2.5 rounded-xl bg-white/5 hover:bg-white/10 transition-colors cursor-pointer border border-white/5"
                 >
                   <div className="w-16 h-10 rounded-lg bg-neutral-800 overflow-hidden flex-shrink-0">
-                    {ch.thumbnail && <img src={ch.thumbnail} alt="" className="w-full h-full object-cover" />}
+                    {ch.thumbnail && (
+                      <img
+                        src={ch.thumbnail}
+                        alt=""
+                        referrerPolicy="no-referrer"
+                        className="w-full h-full object-cover"
+                      />
+                    )}
                   </div>
                   <div className="min-w-0">
                     <p className="text-xs font-semibold text-white truncate">{ch.title}</p>
@@ -310,10 +317,15 @@ export default function WatchView({ videoId, onSelectVideo }) {
                 onClick={() => onSelectVideo && onSelectVideo(item.id)}
                 className="flex gap-3 group p-2 rounded-xl hover:bg-white/10 transition-all cursor-pointer border border-transparent hover:border-white/5"
               >
-                <div className="relative w-40 aspect-video rounded-lg overflow-hidden bg-neutral-800 flex-shrink-0">
+                <div className="relative w-40 aspect-video rounded-lg overflow-hidden bg-neutral-800 flex-shrink-0 flex items-center justify-center">
                   <img
-                    src={item.thumbnail}
+                    src={item.thumbnail || `https://i.ytimg.com/vi/${item.id}/hqdefault.jpg`}
                     alt={item.title}
+                    referrerPolicy="no-referrer"
+                    onError={(e) => {
+                      e.target.onerror = null;
+                      e.target.src = `https://i.ytimg.com/vi/${item.id}/hqdefault.jpg`;
+                    }}
                     className="w-full h-full object-cover group-hover:scale-105 transition-transform duration-300"
                   />
                   {item.duration > 0 && (
