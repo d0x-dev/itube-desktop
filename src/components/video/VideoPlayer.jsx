@@ -23,6 +23,7 @@ export default function VideoPlayer({
   const canvasRef = useRef(null);
   const containerRef = useRef(null);
   const hlsRef = useRef(null);
+  const fallbackToDirectRef = useRef(null);
 
   const [isPlaying, setIsPlaying] = useState(false);
   const [currentTime, setCurrentTime] = useState(0);
@@ -100,6 +101,7 @@ export default function VideoPlayer({
             setPlaybackError("Unable to play stream format.");
           }
         };
+        fallbackToDirectRef.current = fallbackToDirect;
 
         if (streamData?.hlsUrl && Hls.isSupported()) {
           const hls = new Hls({
@@ -338,6 +340,16 @@ export default function VideoPlayer({
         onLoadedMetadata={handleLoadedMetadata}
         onPlay={() => setIsPlaying(true)}
         onPause={() => setIsPlaying(false)}
+        onWaiting={() => setIsLoading(true)}
+        onPlaying={() => {
+          setIsLoading(false);
+          setIsPlaying(true);
+        }}
+        onCanPlay={() => setIsLoading(false)}
+        onError={() => {
+          console.warn("Video element error, attempting direct stream fallback");
+          fallbackToDirectRef.current?.();
+        }}
         onEnded={onEnded}
       />
 

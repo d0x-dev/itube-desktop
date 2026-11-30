@@ -499,89 +499,102 @@ function registerIpcHandlers() {
     }
   });
 
-  // Video Streaming: Tries IOS / VISIONOS (for HLS & direct unenciphered streams) and ANDROID_VR
+  // Video Streaming: Optimal Dual Strategy (VISIONOS/IOS for HLS + ANDROID for guaranteed direct muxed MP4)
   ipcMain.handle("video:getStream", async (_event, { videoId }) => {
     try {
       const sc = await getStreamClient();
-      let streamData = null;
+      let hlsUrl = null;
+      let muxedStreams = [];
+      let videoStreams = [];
+      let audioStreams = [];
+      let bestDirectStream = null;
 
-      // Prefer clients that return direct URLs and HLS without signature ciphers
-      const clients = ["IOS", "VISIONOS", "ANDROID_VR", "ANDROID"];
-      for (const client of clients) {
+      // 1. First attempt to obtain unenciphered HLS from VISIONOS (or IOS fallback)
+      for (const client of ["VISIONOS", "IOS"]) {
         try {
           const res = await sc.actions.execute("/player", { videoId, client });
           if (res.data?.playabilityStatus?.status === "OK" && res.data?.streamingData) {
             const sd = res.data.streamingData;
-            // Check if it has valid HLS or direct formats
-            if (sd.hlsManifestUrl || (sd.formats && sd.formats.some((f) => f.url)) || (sd.adaptiveFormats && sd.adaptiveFormats.some((f) => f.url))) {
-              streamData = sd;
-              logToFile(`Stream resolved via ${client} client!`);
+            if (sd.hlsManifestUrl) {
+              hlsUrl = sd.hlsManifestUrl;
+              logToFile(`Obtained HLS manifest via ${client} client for ${videoId}`);
               break;
             }
           }
         } catch (err) {
-          logToFile(`Client ${client} error:`, err.message);
+          logToFile(`Client ${client} HLS fetch error:`, err.message);
         }
       }
 
-      if (!streamData) {
-        const info = await sc.getInfo(videoId);
-        streamData = info.streaming_data;
+      // 2. Fetch guaranteed HTTP 200 muxed progressive MP4 streams from ANDROID client
+      try {
+        const aRes = await sc.actions.execute("/player", { videoId, client: "ANDROID" });
+        if (aRes.data?.playabilityStatus?.status === "OK" && aRes.data?.streamingData) {
+          const sd = aRes.data.streamingData;
+          const formats = sd.formats || [];
+          for (const f of formats) {
+            if (f.url && f.mimeType && f.mimeType.includes("video")) {
+              muxedStreams.push({
+                quality: f.qualityLabel || `${f.height}p`,
+                height: f.height,
+                fps: f.fps || 30,
+                url: f.url,
+                mimeType: f.mimeType,
+                bitrate: f.bitrate,
+                muxed: true,
+              });
+            }
+          }
+          if (muxedStreams.length > 0) {
+            bestDirectStream = muxedStreams[0].url;
+            logToFile(`Obtained ${muxedStreams.length} direct muxed streams via ANDROID client for ${videoId}`);
+          }
+        }
+      } catch (err) {
+        logToFile("ANDROID client stream fetch error:", err.message);
       }
 
-      if (!streamData) {
+      // 3. Fallback to general getInfo if neither succeeded
+      if (!hlsUrl && !bestDirectStream) {
+        try {
+          const info = await sc.getInfo(videoId);
+          const sd = info.streaming_data;
+          if (sd) {
+            hlsUrl = sd.hls_manifest_url || null;
+            const formats = sd.formats || [];
+            for (const f of formats) {
+              if (f.url && f.mime_type && f.mime_type.includes("video")) {
+                muxedStreams.push({
+                  quality: f.quality_label || `${f.height}p`,
+                  height: f.height,
+                  fps: f.fps || 30,
+                  url: f.url,
+                  mimeType: f.mime_type,
+                  bitrate: f.bitrate,
+                  muxed: true,
+                });
+              }
+            }
+            if (muxedStreams.length > 0) {
+              bestDirectStream = muxedStreams[0].url;
+            }
+          }
+        } catch (err) {
+          logToFile("getInfo fallback error:", err.message);
+        }
+      }
+
+      if (!hlsUrl && !bestDirectStream && muxedStreams.length === 0) {
         throw new Error("Unable to resolve playable stream formats.");
       }
-
-      const hlsUrl = streamData.hlsManifestUrl || null;
-      const formats = streamData.formats || [];
-      const adaptiveFormats = streamData.adaptiveFormats || [];
-
-      // Muxed video+audio streams (has sound)
-      const muxedStreams = formats
-        .filter((f) => f.mimeType && f.mimeType.includes("video") && f.url)
-        .map((f) => ({
-          quality: f.qualityLabel || `${f.height}p`,
-          height: f.height,
-          fps: f.fps || 30,
-          url: f.url,
-          mimeType: f.mimeType,
-          bitrate: f.bitrate,
-          muxed: true,
-        }));
-
-      // High quality adaptive video streams (1080p, 1440p, 4K)
-      const videoStreams = adaptiveFormats
-        .filter((f) => f.mimeType && f.mimeType.includes("video") && f.url)
-        .map((f) => ({
-          quality: f.qualityLabel || `${f.height}p`,
-          height: f.height,
-          fps: f.fps || 30,
-          url: f.url,
-          mimeType: f.mimeType,
-          bitrate: f.bitrate,
-          muxed: false,
-        }))
-        .sort((a, b) => (b.height || 0) - (a.height || 0));
-
-      const audioStreams = adaptiveFormats
-        .filter((f) => f.mimeType && f.mimeType.includes("audio") && f.url)
-        .map((f) => ({
-          bitrate: f.bitrate,
-          url: f.url,
-          mimeType: f.mimeType,
-        }))
-        .sort((a, b) => (b.bitrate || 0) - (a.bitrate || 0));
-
-      const bestDirect = muxedStreams[0]?.url || videoStreams[0]?.url || null;
 
       return {
         ok: true,
         hlsUrl,
         muxedStreams,
         videoStreams,
-        audioStream: audioStreams[0] || null,
-        bestDirectStream: bestDirect,
+        audioStream: audioStreams[0]?.url || null,
+        bestDirectStream: bestDirectStream || muxedStreams[0]?.url || null,
       };
     } catch (err) {
       logToFile("Error getting video stream:", err.message);
@@ -793,6 +806,24 @@ function registerIpcHandlers() {
             views: v.short_view_count?.toString() || "",
             uploaded: v.published?.toString() || "",
           });
+        }
+      }
+
+      if (items.length === 0 && result.results && Array.isArray(result.results)) {
+        for (const item of result.results) {
+          const id = item.id || item.video_id;
+          if (id && !items.some((i) => i.id === id)) {
+            items.push({
+              type: "video",
+              id,
+              title: item.title?.toString() || "",
+              channel: item.author?.name || item.short_byline_text?.toString() || "",
+              thumbnail: cleanThumbnail(id, item.thumbnails?.[0]?.url),
+              duration: item.duration?.seconds || parseDurationSec(item.length_text?.toString()) || 0,
+              views: item.short_view_count?.toString() || "",
+              uploaded: item.published?.toString() || "",
+            });
+          }
         }
       }
 

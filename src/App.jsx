@@ -8,7 +8,7 @@ import SearchVideosView from "./components/views/SearchVideosView";
 import LibraryVideosView from "./components/views/LibraryVideosView";
 import SettingsVideosView from "./components/views/SettingsVideosView";
 import MusicVideosView from "./components/views/MusicVideosView";
-import { Maximize2, X } from "lucide-react";
+import { Maximize2, X, Play } from "lucide-react";
 
 export default function App() {
   const [activeView, setActiveView] = useState("videos");
@@ -108,13 +108,25 @@ export default function App() {
 
           {/* Floating MiniPlayer when browsing away from Watch View */}
           {miniPlayerId && activeView !== "watch" && (
-            <div className="absolute bottom-6 right-6 w-80 aspect-video rounded-2xl overflow-hidden bg-black/90 backdrop-blur-xl border border-white/20 shadow-2xl z-50 flex items-center justify-center group animate-fade-in">
-              <iframe
-                src={`https://www.youtube.com/embed/${miniPlayerId}?autoplay=1&mute=0`}
-                title="Mini Player"
-                className="w-full h-full object-cover pointer-events-auto"
-                allow="accelerometer; autoplay; clipboard-write; encrypted-media; gyroscope; picture-in-picture"
+            <div className="absolute bottom-6 right-6 w-80 aspect-video rounded-2xl overflow-hidden bg-black/95 backdrop-blur-xl border border-white/20 shadow-2xl z-50 flex items-center justify-center group animate-fade-in">
+              <img
+                src={`https://i.ytimg.com/vi/${miniPlayerId}/hqdefault.jpg`}
+                alt="Mini Player"
+                referrerPolicy="no-referrer"
+                className="w-full h-full object-cover opacity-80 group-hover:opacity-100 transition-opacity"
               />
+              <div className="absolute inset-0 bg-gradient-to-t from-black/80 via-black/20 to-black/40 flex items-center justify-center">
+                <button
+                  onClick={() => {
+                    setActiveView("watch");
+                    setMiniPlayerId(null);
+                  }}
+                  className="w-12 h-12 rounded-full bg-red-600 hover:bg-red-500 flex items-center justify-center text-white shadow-xl hover:scale-110 transition-all"
+                  title="Resume in Watch View"
+                >
+                  <Play size={20} className="fill-white ml-0.5" />
+                </button>
+              </div>
               <div className="absolute top-2 right-2 flex items-center gap-1 opacity-0 group-hover:opacity-100 transition-opacity z-20">
                 <button
                   onClick={() => {
