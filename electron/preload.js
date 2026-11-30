@@ -12,6 +12,7 @@ contextBridge.exposeInMainWorld("api", {
     login: () => ipcRenderer.invoke("auth:login"),
     logout: () => ipcRenderer.invoke("auth:logout"),
     getStatus: () => ipcRenderer.invoke("auth:status"),
+    importCookie: (cookieStr) => ipcRenderer.invoke("auth:importCookie", cookieStr),
     onAuthChanged: (callback) => {
       const handler = (_event, data) => callback(data);
       ipcRenderer.on("auth:changed", handler);

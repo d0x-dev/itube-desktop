@@ -32,6 +32,10 @@ if (process.platform === "win32") {
 }
 app.commandLine.appendSwitch("disable-blink-features", "AutomationControlled");
 
+const CHROME_DESKTOP_UA =
+  "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36";
+app.userAgentFallback = CHROME_DESKTOP_UA;
+
 let mainWindow = null;
 let authWindow = null;
 let yt = null;
@@ -304,26 +308,47 @@ function openGoogleSignIn() {
   }
 
   const authSession = session.fromPartition("persist:google_auth");
+  authSession.setUserAgent(CHROME_DESKTOP_UA);
+
+  // Strip Electron indicators from all HTTP headers
+  authSession.webRequest.onBeforeSendHeaders((details, callback) => {
+    details.requestHeaders["User-Agent"] = CHROME_DESKTOP_UA;
+    details.requestHeaders["Sec-CH-UA"] =
+      '"Google Chrome";v="131", "Chromium";v="131", "Not_A Brand";v="24"';
+    details.requestHeaders["Sec-CH-UA-Mobile"] = "?0";
+    details.requestHeaders["Sec-CH-UA-Platform"] = '"Windows"';
+    delete details.requestHeaders["X-Electron"];
+    delete details.requestHeaders["x-electron"];
+    callback({ cancel: false, requestHeaders: details.requestHeaders });
+  });
+
   authWindow = new BrowserWindow({
     width: 520,
-    height: 680,
-    parent: mainWindow,
-    modal: true,
+    height: 720,
     title: "Sign in to YouTube",
+    autoHideMenuBar: true,
+    backgroundColor: "#ffffff",
     webPreferences: {
       session: authSession,
       nodeIntegration: false,
       contextIsolation: true,
+      sandbox: false,
+      userAgent: CHROME_DESKTOP_UA,
     },
+    icon: path.join(__dirname, "../build/icon.ico"),
   });
 
-  authWindow.loadURL("https://accounts.google.com/ServiceLogin?service=youtube&continue=https://www.youtube.com");
+  authWindow.setMenu(null);
+
+  authWindow.loadURL("https://www.youtube.com/signin", {
+    userAgent: CHROME_DESKTOP_UA,
+  });
 
   const checkCookies = async () => {
     try {
       const cookies = await authSession.cookies.get({ domain: ".youtube.com" });
       const cookieStr = cookies.map((c) => `${c.name}=${c.value}`).join("; ");
-      if (cookieStr.includes("SAPISID") || cookieStr.includes("SID")) {
+      if (cookieStr.includes("SAPISID") || cookieStr.includes("LOGIN_INFO")) {
         logToFile("Authentication detected valid YouTube cookies!");
         saveCookie(cookieStr);
         await initYouTube(cookieStr);
@@ -341,7 +366,7 @@ function openGoogleSignIn() {
 
   authWindow.webContents.on("did-navigate", (_event, url) => {
     if (url.includes("youtube.com")) {
-      setTimeout(checkCookies, 1500);
+      setTimeout(checkCookies, 1200);
     }
   });
 
@@ -401,6 +426,22 @@ function registerIpcHandlers() {
     return true;
   });
   ipcMain.handle("auth:status", async () => userProfile);
+  ipcMain.handle("auth:importCookie", async (_event, cookieStr) => {
+    try {
+      if (!cookieStr || !cookieStr.trim()) {
+        return { ok: false, error: "Empty cookie string provided" };
+      }
+      const clean = sanitizeAndDeduplicateCookie(cookieStr);
+      saveCookie(clean);
+      await syncCookiesToSession(clean);
+      await initYouTube(clean);
+      mainWindow?.webContents.send("auth:changed", userProfile);
+      return { ok: true, userProfile };
+    } catch (err) {
+      logToFile("Error importing cookie:", err.message);
+      return { ok: false, error: err.message };
+    }
+  });
 
   // Video Details
   ipcMain.handle("video:getDetails", async (_event, videoId) => {
