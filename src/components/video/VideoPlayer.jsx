@@ -84,19 +84,37 @@ export default function VideoPlayer({
         }
 
         const fallbackToDirect = () => {
-          const direct = streamData.bestDirectStream || streamData.muxedStreams?.[0]?.url || streamData.videoStreams?.[0]?.url;
+          const allOptions = [
+            ...(streamData.muxedStreams || []),
+            ...(streamData.videoStreams || []),
+          ];
+          allOptions.sort((a, b) => (b.height || 0) - (a.height || 0));
+          const direct = streamData.bestDirectStream || allOptions[0]?.url;
+
           if (direct && video) {
             video.src = direct;
+            video.load();
             video.play().catch(() => {
               video.muted = true;
               video.play().catch(() => {});
             });
-            const qList = (streamData.muxedStreams || []).map((s, i) => ({
-              index: i,
-              label: s.quality || `${s.height}p`,
-              url: s.url,
-            }));
+
+            const qList = [];
+            const seen = new Set();
+            for (let i = 0; i < allOptions.length; i++) {
+              const s = allOptions[i];
+              const label = s.quality || `${s.height}p`;
+              if (!seen.has(label)) {
+                seen.add(label);
+                qList.push({
+                  index: i,
+                  label,
+                  url: s.url,
+                });
+              }
+            }
             setQualities(qList);
+            if (qList[0]) setCurrentQuality(qList[0].label);
           } else {
             setPlaybackError("Unable to play stream format.");
           }
@@ -106,19 +124,33 @@ export default function VideoPlayer({
         if (streamData?.hlsUrl && Hls.isSupported()) {
           const hls = new Hls({
             enableWorker: true,
-            lowLatencyMode: true,
+            lowLatencyMode: false,
+            backBufferLength: 90,
           });
           hlsRef.current = hls;
           hls.loadSource(streamData.hlsUrl);
           hls.attachMedia(video);
 
           hls.on(Hls.Events.MANIFEST_PARSED, (_, data) => {
-            const qList = (data.levels || []).map((l, i) => ({
-              index: i,
-              label: `${l.height}p`,
-              height: l.height,
-            }));
+            const seen = new Set();
+            const qList = [];
+            const sorted = [...(data.levels || [])]
+              .map((l, i) => ({ ...l, originalIndex: i }))
+              .sort((a, b) => b.height - a.height);
+
+            for (const l of sorted) {
+              const label = `${l.height}p`;
+              if (!seen.has(label)) {
+                seen.add(label);
+                qList.push({
+                  index: l.originalIndex,
+                  label,
+                  height: l.height,
+                });
+              }
+            }
             setQualities(qList);
+            setCurrentQuality("auto");
             video.play().catch(() => {
               video.muted = true;
               video.play().catch(() => {});
@@ -127,10 +159,20 @@ export default function VideoPlayer({
 
           hls.on(Hls.Events.ERROR, (_, errData) => {
             if (errData.fatal) {
-              console.warn("HLS fatal error, falling back to direct stream:", errData.details);
-              hls.destroy();
-              hlsRef.current = null;
-              fallbackToDirect();
+              console.warn("HLS error encountered, attempting recovery:", errData.type, errData.details);
+              switch (errData.type) {
+                case Hls.ErrorTypes.NETWORK_ERROR:
+                  hls.startLoad();
+                  break;
+                case Hls.ErrorTypes.MEDIA_ERROR:
+                  hls.recoverMediaError();
+                  break;
+                default:
+                  hls.destroy();
+                  hlsRef.current = null;
+                  fallbackToDirect();
+                  break;
+              }
             }
           });
         } else {
@@ -336,9 +378,15 @@ export default function VideoPlayer({
         ref={videoRef}
         className="w-full h-full object-contain relative z-10 cursor-pointer"
         onClick={togglePlay}
-        onTimeUpdate={handleTimeUpdate}
+        onTimeUpdate={() => {
+          setIsLoading(false);
+          handleTimeUpdate();
+        }}
         onLoadedMetadata={handleLoadedMetadata}
-        onPlay={() => setIsPlaying(true)}
+        onPlay={() => {
+          setIsLoading(false);
+          setIsPlaying(true);
+        }}
         onPause={() => setIsPlaying(false)}
         onWaiting={() => setIsLoading(true)}
         onPlaying={() => {
@@ -531,12 +579,14 @@ export default function VideoPlayer({
                   </button>
                   {qualities.map((q) => (
                     <button
-                      key={q.index}
+                      key={q.label}
                       onClick={() => {
-                        if (hlsRef.current) hlsRef.current.currentLevel = q.index;
-                        else if (q.url && videoRef.current) {
+                        if (hlsRef.current) {
+                          hlsRef.current.currentLevel = q.index;
+                        } else if (q.url && videoRef.current) {
                           const curr = videoRef.current.currentTime;
                           videoRef.current.src = q.url;
+                          videoRef.current.load();
                           videoRef.current.currentTime = curr;
                           videoRef.current.play().catch(() => {});
                         }

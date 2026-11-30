@@ -834,89 +834,86 @@ function registerIpcHandlers() {
     }
   });
 
-  // Video Streaming: Optimal Dual Strategy (VISIONOS/IOS for HLS + ANDROID for direct MP4 + Decipher for restricted)
+  // Video Streaming: Optimal Dual Strategy (VISIONOS/IOS for HLS + Direct Progressive + Comprehensive Deciphering)
   ipcMain.handle("video:getStream", async (_event, { videoId }) => {
     try {
-      const sc = await getStreamClient();
+      const activeClient = userProfile.isLoggedIn ? await getYT() : await getStreamClient();
+      const guestClient = await getStreamClient();
       let hlsUrl = null;
       let muxedStreams = [];
       let videoStreams = [];
       let audioStreams = [];
       let bestDirectStream = null;
 
-      // 1. First attempt to obtain unenciphered HLS from VISIONOS (or IOS fallback)
-      for (const client of ["VISIONOS", "IOS"]) {
-        try {
-          const res = await sc.actions.execute("/player", { videoId, client });
-          if (res.data?.playabilityStatus?.status === "OK" && res.data?.streamingData) {
-            const sd = res.data.streamingData;
-            if (sd.hlsManifestUrl) {
-              hlsUrl = sd.hlsManifestUrl;
-              logToFile(`Obtained HLS manifest via ${client} client for ${videoId}`);
-              break;
-            }
-          }
-        } catch (err) {
-          logToFile(`Client ${client} HLS fetch error:`, err.message);
-        }
-      }
-
-      // 2. Fetch guaranteed HTTP 200 muxed progressive MP4 streams from ANDROID client
-      try {
-        const aRes = await sc.actions.execute("/player", { videoId, client: "ANDROID" });
-        if (aRes.data?.playabilityStatus?.status === "OK" && aRes.data?.streamingData) {
-          const sd = aRes.data.streamingData;
-          const formats = sd.formats || [];
-          for (const f of formats) {
-            if (f.url && f.mimeType && f.mimeType.includes("video")) {
-              muxedStreams.push({
-                quality: f.qualityLabel || `${f.height}p`,
-                height: f.height,
-                fps: f.fps || 30,
-                url: f.url,
-                mimeType: f.mimeType,
-                bitrate: f.bitrate,
-                muxed: true,
-              });
-            }
-          }
-          if (muxedStreams.length > 0) {
-            bestDirectStream = muxedStreams[0].url;
-            logToFile(`Obtained ${muxedStreams.length} direct muxed streams via ANDROID client for ${videoId}`);
-          }
-        }
-      } catch (err) {
-        logToFile("ANDROID client stream fetch error:", err.message);
-      }
-
-      // 3. Robust fallback: Deciphering with authenticated / guest client for restricted videos
-      if (!hlsUrl && !bestDirectStream) {
-        logToFile(`Dual guest strategy returned no streams for ${videoId}. Trying decipher fallback...`);
-        const clientsToTry = [];
-        if (userProfile.isLoggedIn) {
-          clientsToTry.push(await getYT());
-        }
-        clientsToTry.push(sc);
-        if (!userProfile.isLoggedIn) {
-          clientsToTry.push(await getYT());
-        }
-
-        for (const activeClient of clientsToTry) {
+      // 1. First attempt to obtain unenciphered HLS from VISIONOS / IOS clients
+      for (const cl of [guestClient, activeClient]) {
+        if (hlsUrl) break;
+        for (const target of ["VISIONOS", "IOS"]) {
           try {
-            const info = await activeClient.getBasicInfo(videoId);
+            const res = await cl.actions.execute("/player", {
+              videoId,
+              client: target,
+              racyCheckOk: true,
+              contentCheckOk: true,
+            });
+            if (res.data?.playabilityStatus?.status === "OK" && res.data?.streamingData) {
+              const sd = res.data.streamingData;
+              if (sd.hlsManifestUrl) {
+                hlsUrl = sd.hlsManifestUrl;
+                logToFile(`Obtained HLS manifest via ${target} client for ${videoId}`);
+                break;
+              }
+            }
+          } catch (e) {}
+        }
+      }
+
+      // 2. Fetch direct progressive MP4 streams from ANDROID client
+      for (const cl of [guestClient, activeClient]) {
+        if (muxedStreams.length > 0) break;
+        try {
+          const aRes = await cl.actions.execute("/player", {
+            videoId,
+            client: "ANDROID",
+            racyCheckOk: true,
+            contentCheckOk: true,
+          });
+          if (aRes.data?.playabilityStatus?.status === "OK" && aRes.data?.streamingData) {
+            const sd = aRes.data.streamingData;
+            for (const f of sd.formats || []) {
+              if (f.url && f.mimeType && f.mimeType.includes("video")) {
+                muxedStreams.push({
+                  quality: f.qualityLabel || `${f.height}p`,
+                  height: f.height,
+                  fps: f.fps || 30,
+                  url: f.url,
+                  mimeType: f.mimeType,
+                  bitrate: f.bitrate,
+                  muxed: true,
+                });
+              }
+            }
+          }
+        } catch (e) {}
+      }
+
+      // 3. Fallback to basic info / deciphering (handles Web formats, age-restricted, and authenticated videos)
+      if (!hlsUrl || muxedStreams.length === 0) {
+        logToFile(`Checking basic_info decipher stream resolution for ${videoId}...`);
+        for (const cl of [activeClient, guestClient]) {
+          try {
+            const info = await cl.getBasicInfo(videoId);
             const sd = info?.streaming_data;
             if (sd) {
-              if (sd.hls_manifest_url) {
-                hlsUrl = sd.hls_manifest_url;
+              if (!hlsUrl && (sd.hls_manifest_url || sd.hlsManifestUrl)) {
+                hlsUrl = sd.hls_manifest_url || sd.hlsManifestUrl;
               }
-              const formats = sd.formats || [];
-              for (const f of formats) {
+
+              // Decipher ALL progressive formats (ALWAYS decipher n-token to avoid 403 Forbidden)
+              for (const f of sd.formats || []) {
                 try {
-                  let streamUrl = f.url;
-                  if (!streamUrl && typeof f.decipher === "function") {
-                    streamUrl = await f.decipher(activeClient.session.player);
-                  }
-                  if (streamUrl) {
+                  const streamUrl = typeof f.decipher === "function" ? await f.decipher(cl.session.player) : f.url;
+                  if (streamUrl && !muxedStreams.some((m) => m.url === streamUrl)) {
                     muxedStreams.push({
                       quality: f.quality_label || `${f.height}p`,
                       height: f.height,
@@ -928,44 +925,41 @@ function registerIpcHandlers() {
                     });
                   }
                 } catch (decErr) {
-                  logToFile("Decipher format error:", decErr.message);
+                  logToFile("Format decipher error:", decErr.message);
                 }
               }
 
-              if (muxedStreams.length === 0 && sd.adaptive_formats) {
-                for (const af of sd.adaptive_formats) {
-                  if (af.mime_type?.includes("video") && af.has_audio) {
-                    try {
-                      let u = af.url;
-                      if (!u && typeof af.decipher === "function") {
-                        u = await af.decipher(activeClient.session.player);
-                      }
-                      if (u) {
-                        muxedStreams.push({
-                          quality: af.quality_label || `${af.height}p`,
-                          height: af.height,
-                          fps: af.fps || 30,
-                          url: u,
-                          mimeType: af.mime_type,
-                          bitrate: af.bitrate,
-                          muxed: true,
-                        });
-                      }
-                    } catch (e) {}
-                  }
+              // Extract adaptive video streams if available
+              for (const af of sd.adaptive_formats || []) {
+                if (af.mime_type && af.mime_type.includes("video")) {
+                  try {
+                    const u = typeof af.decipher === "function" ? await af.decipher(cl.session.player) : af.url;
+                    if (u && !videoStreams.some((v) => v.url === u)) {
+                      videoStreams.push({
+                        quality: af.quality_label || `${af.height}p`,
+                        height: af.height,
+                        fps: af.fps || 30,
+                        url: u,
+                        mimeType: af.mime_type,
+                        bitrate: af.bitrate,
+                      });
+                    }
+                  } catch (e) {}
                 }
               }
 
-              if (muxedStreams.length > 0) {
-                bestDirectStream = muxedStreams[0].url;
-                logToFile(`Successfully obtained ${muxedStreams.length} deciphered stream(s) for ${videoId}`);
-                break;
-              }
+              if (muxedStreams.length > 0) break;
             }
-          } catch (err) {
-            logToFile("Client getBasicInfo stream fallback error:", err.message);
-          }
+          } catch (e) {}
         }
+      }
+
+      // Sort muxed streams from highest to lowest resolution
+      muxedStreams.sort((a, b) => (b.height || 0) - (a.height || 0));
+      videoStreams.sort((a, b) => (b.height || 0) - (a.height || 0));
+
+      if (muxedStreams.length > 0) {
+        bestDirectStream = muxedStreams[0].url;
       }
 
       if (!hlsUrl && !bestDirectStream && muxedStreams.length === 0) {
@@ -1512,6 +1506,33 @@ function registerIpcHandlers() {
 // ── App Lifecycle ────────────────────────────────────────────────────────
 
 app.whenReady().then(async () => {
+  // Configure CORS & Header Interception for YouTube & Google Video CDN
+  const filter = {
+    urls: [
+      "*://*.googlevideo.com/*",
+      "*://*.youtube.com/*",
+      "*://manifest.googlevideo.com/*",
+    ],
+  };
+
+  session.defaultSession.webRequest.onBeforeSendHeaders(filter, (details, callback) => {
+    const requestHeaders = { ...details.requestHeaders };
+    delete requestHeaders["Origin"];
+    delete requestHeaders["origin"];
+    delete requestHeaders["Referer"];
+    delete requestHeaders["referer"];
+    callback({ requestHeaders });
+  });
+
+  session.defaultSession.webRequest.onHeadersReceived(filter, (details, callback) => {
+    const responseHeaders = { ...details.responseHeaders };
+    responseHeaders["access-control-allow-origin"] = ["*"];
+    responseHeaders["access-control-allow-methods"] = ["GET, HEAD, OPTIONS, POST"];
+    responseHeaders["access-control-allow-headers"] = ["*"];
+    responseHeaders["access-control-expose-headers"] = ["*"];
+    callback({ responseHeaders });
+  });
+
   registerIpcHandlers();
   const savedCookie = loadSavedCookie();
   initYouTube(savedCookie);
