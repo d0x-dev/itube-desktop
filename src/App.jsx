@@ -51,10 +51,13 @@ export default function App() {
     };
   }, []);
 
+  const [isWatchDrawerOpen, setIsWatchDrawerOpen] = useState(false);
+
   const handleSelectVideo = (videoId) => {
     setActiveVideoId(videoId);
     setActiveView("watch");
     setMiniPlayerId(null);
+    setIsWatchDrawerOpen(false);
   };
 
   const handleSelectShort = (shortId) => {
@@ -121,17 +124,46 @@ export default function App() {
         onLogin={handleLogin}
         onLogout={handleLogout}
         onSearch={handleSearch}
-        onToggleSidebar={() => setIsSidebarCollapsed(!isSidebarCollapsed)}
+        onToggleSidebar={() => {
+          if (activeView === "watch") {
+            setIsWatchDrawerOpen(!isWatchDrawerOpen);
+          } else {
+            setIsSidebarCollapsed(!isSidebarCollapsed);
+          }
+        }}
       />
+
+      {/* Slide-out Drawer Overlay on Watch View (Matches Image 2) */}
+      {activeView === "watch" && isWatchDrawerOpen && (
+        <>
+          <div
+            onClick={() => setIsWatchDrawerOpen(false)}
+            className="fixed inset-0 top-14 bg-black/60 backdrop-blur-xs z-40 transition-opacity"
+          />
+          <div className="fixed top-14 bottom-0 left-0 w-60 z-50 bg-[#0b0b0e] border-r border-white/10 shadow-2xl animate-in slide-in-from-left duration-200">
+            <SidebarNav
+              activeView={activeView}
+              onViewChange={(v, d) => {
+                setIsWatchDrawerOpen(false);
+                handleViewChange(v, d);
+              }}
+              userProfile={userProfile}
+              isCollapsed={false}
+            />
+          </div>
+        </>
+      )}
 
       {/* Main Body: Sidebar + Active View */}
       <div className="flex-1 flex overflow-hidden relative">
-        <SidebarNav
-          activeView={activeView}
-          onViewChange={handleViewChange}
-          userProfile={userProfile}
-          isCollapsed={isSidebarCollapsed}
-        />
+        {activeView !== "watch" && (
+          <SidebarNav
+            activeView={activeView}
+            onViewChange={handleViewChange}
+            userProfile={userProfile}
+            isCollapsed={isSidebarCollapsed}
+          />
+        )}
 
         <div className="flex-1 flex flex-col overflow-hidden bg-[#0a0a0d] relative">
           <ErrorBoundary onReset={() => setActiveView("videos")}>
@@ -148,6 +180,7 @@ export default function App() {
               <WatchView
                 videoId={activeVideoId}
                 onSelectVideo={handleSelectVideo}
+                onSelectShort={handleSelectShort}
                 onSelectChannel={handleSelectChannel}
               />
             )}

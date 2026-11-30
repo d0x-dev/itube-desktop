@@ -756,6 +756,12 @@ function registerIpcHandlers() {
       }));
 
       const related = [];
+      let channelAvatar = null;
+      let subscriberCount = "";
+      let likesFormatted = "";
+      let relativeDate = "";
+      const relatedShorts = [];
+
       try {
         const watchNext = info.watch_next_feed;
         if (watchNext && Array.isArray(watchNext)) {
@@ -775,22 +781,68 @@ function registerIpcHandlers() {
         }
       } catch {}
 
-      // Fallback: If watch_next_feed is empty (e.g. getInfo threw and we fell back to getBasicInfo), query /next directly!
-      if (related.length === 0) {
-        try {
-          const nextRes = await client.actions.execute("/next", { videoId });
-          const extracted = extractRelatedVideos(nextRes.data);
-          for (const item of extracted) {
-            if (item.id !== videoId && !related.some((r) => r.id === item.id)) {
-              related.push(item);
+      // Always query /next to extract rich metadata: owner avatar, subscriber count, formatted likes, and shorts shelf
+      try {
+        const nextRes = await client.actions.execute("/next", { videoId });
+        const data = nextRes.data;
+        const contents = data.contents?.twoColumnWatchNextResults?.results?.results?.contents || [];
+        for (const c of contents) {
+          if (c.videoPrimaryInfoRenderer) {
+            relativeDate = c.videoPrimaryInfoRenderer.relativeDateText?.simpleText || "";
+            try {
+              const topButtons = c.videoPrimaryInfoRenderer.videoActions?.menuRenderer?.topLevelButtons || [];
+              for (const b of topButtons) {
+                const lvm = b.segmentedLikeDislikeButtonViewModel?.likeButtonViewModel?.likeButtonViewModel;
+                if (lvm) {
+                  likesFormatted = lvm.toggleButtonViewModel?.toggleButtonViewModel?.defaultButtonViewModel?.buttonViewModel?.title || "";
+                }
+              }
+            } catch (e) {}
+          }
+          if (c.videoSecondaryInfoRenderer) {
+            const owner = c.videoSecondaryInfoRenderer.owner?.videoOwnerRenderer;
+            if (owner) {
+              channelAvatar = owner.thumbnail?.thumbnails?.[0]?.url || null;
+              subscriberCount = owner.subscriberCountText?.simpleText || "";
             }
           }
-        } catch (e) {
-          logToFile("Failed to query /next for related videos:", e.message);
         }
+
+        const secondary = data.contents?.twoColumnWatchNextResults?.secondaryResults?.secondaryResults?.results || [];
+        for (const item of secondary) {
+          if (item.reelShelfRenderer) {
+            for (const reelItem of item.reelShelfRenderer.items || []) {
+              const slvm = reelItem.shortsLockupViewModel;
+              if (slvm) {
+                const sId = slvm.entityId?.replace("shorts-shelf-item-", "");
+                const sTitle = slvm.overlayMetadata?.primaryText?.content || "";
+                const sViews = slvm.overlayMetadata?.secondaryText?.content || "";
+                const sThumb = slvm.thumbnail?.sources?.[0]?.url || cleanThumbnail(sId);
+                if (sId && !relatedShorts.some((s) => s.id === sId)) {
+                  relatedShorts.push({
+                    id: sId,
+                    title: sTitle,
+                    views: sViews,
+                    thumbnail: sThumb,
+                    isShort: true,
+                  });
+                }
+              }
+            }
+          }
+        }
+
+        const extracted = extractRelatedVideos(data);
+        for (const item of extracted) {
+          if (item.id !== videoId && !related.some((r) => r.id === item.id)) {
+            related.push(item);
+          }
+        }
+      } catch (e) {
+        logToFile("Encountered non-critical error executing /next:", e.message);
       }
 
-      // Secondary fallback: YouTube search related to video title/author
+      // Secondary fallback: YouTube search related to video title/author if related is still empty
       if (related.length === 0 && (basic.title || basic.author)) {
         try {
           const searchRes = await client.search(basic.title || basic.author, { type: "video" });
@@ -810,14 +862,19 @@ function registerIpcHandlers() {
           title: basic.title || "",
           channel: basic.author || "",
           channelId: basic.channel_id || "",
+          channelAvatar,
+          subscriberCount,
           description: basic.short_description || primary.description?.toString() || "",
           views: basic.view_count || 0,
           likes: primary.menu?.top_level_buttons?.find((b) => b.like_button_payload)?.like_count || 0,
+          likesFormatted,
+          relativeDate,
           durationSec: basic.duration || 0,
           thumbnail: cleanThumbnail(videoId, basic.thumbnail?.[0]?.url),
           chapters,
           captions,
-          related: related.slice(0, 24),
+          related: related.slice(0, 30),
+          relatedShorts: relatedShorts.slice(0, 8),
         },
       };
     } catch (err) {
