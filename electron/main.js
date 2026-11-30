@@ -842,7 +842,66 @@ function registerIpcHandlers() {
     }
   });
 
-  // Video Streaming: Optimal Multi-Quality Strategy (ANDROID_VR + ANDROID + IOS + Progressive + Adaptive)
+// ── DASH Manifest Generator for Seamless HD Adaptive Playback ──────────────
+
+function generateDashMpd({ durationSec, videoFormats = [], audioFormat = null }) {
+  if (!videoFormats || videoFormats.length === 0) return null;
+
+  const escapeXml = (s) =>
+    (s || "").replace(/[<>&'"]/g, (c) => {
+      switch (c) {
+        case "<": return "&lt;";
+        case ">": return "&gt;";
+        case "&": return "&amp;";
+        case "'": return "&apos;";
+        case '"': return "&quot;";
+        default: return c;
+      }
+    });
+
+  const videoReps = videoFormats
+    .map((f) => {
+      const codec = f.codecs || (f.mimeType?.match(/codecs="([^"]+)"/) || [])[1] || "avc1.640028";
+      const mime = f.mimeType ? f.mimeType.split(";")[0] : "video/mp4";
+      return `      <Representation id="${f.itag || f.quality}" width="${f.width || 1280}" height="${f.height || 720}" bandwidth="${f.bitrate || 2500000}" codecs="${codec}" frameRate="${f.fps || 30}" mimeType="${mime}">
+        <BaseURL>${escapeXml(f.url)}</BaseURL>
+        <SegmentBase indexRange="${f.indexRange.start}-${f.indexRange.end}">
+          <Initialization range="${f.initRange.start}-${f.initRange.end}"/>
+        </SegmentBase>
+      </Representation>`;
+    })
+    .join("\n");
+
+  const audioCodec = audioFormat
+    ? audioFormat.codecs || (audioFormat.mimeType?.match(/codecs="([^"]+)"/) || [])[1] || "mp4a.40.2"
+    : "mp4a.40.2";
+  const audioMime = audioFormat?.mimeType ? audioFormat.mimeType.split(";")[0] : "audio/mp4";
+
+  const audioRep = audioFormat
+    ? `      <Representation id="${audioFormat.itag || 140}" bandwidth="${audioFormat.bitrate || 128000}" codecs="${audioCodec}" mimeType="${audioMime}">
+        <BaseURL>${escapeXml(audioFormat.url)}</BaseURL>
+        <SegmentBase indexRange="${audioFormat.indexRange.start}-${audioFormat.indexRange.end}">
+          <Initialization range="${audioFormat.initRange.start}-${audioFormat.initRange.end}"/>
+        </SegmentBase>
+      </Representation>`
+    : "";
+
+  const duration = Math.max(1, Math.round(durationSec || 60));
+
+  return `<?xml version="1.0" encoding="UTF-8"?>
+<MPD xmlns="urn:mpeg:dash:schema:mpd:2011" profiles="urn:mpeg:dash:profile:isoff-on-demand:2011" type="static" mediaPresentationDuration="PT${duration}S" minBufferTime="PT1.5S">
+  <Period>
+    <AdaptationSet mimeType="video/mp4" contentType="video" subsegmentAlignment="true" subsegmentStartsWithSAP="1">
+${videoReps}
+    </AdaptationSet>
+    ${audioFormat ? `<AdaptationSet mimeType="audio/mp4" contentType="audio" subsegmentAlignment="true" subsegmentStartsWithSAP="1">
+${audioRep}
+    </AdaptationSet>` : ""}
+  </Period>
+</MPD>`;
+}
+
+  // Video Streaming: Optimal Multi-Quality Strategy (DASH + HLS + Progressive Fallback)
   ipcMain.handle("video:getStream", async (_event, { videoId }) => {
     try {
       const activeClient = userProfile.isLoggedIn ? await getYT() : await getStreamClient();
@@ -851,9 +910,11 @@ function registerIpcHandlers() {
       let muxedStreams = [];
       let videoStreams = [];
       let audioStreams = [];
-      let bestDirectStream = null;
+      let rawAdaptiveVideoFormats = [];
+      let rawAdaptiveAudioFormat = null;
+      let approxDurationSec = 60;
 
-      // 1. First attempt to obtain unenciphered HLS from VISIONOS / IOS clients
+      // 1. First attempt to obtain unenciphered HLS from VISIONOS / IOS clients (ideal for Live streams)
       for (const cl of [guestClient, activeClient]) {
         if (hlsUrl) break;
         for (const target of ["VISIONOS", "IOS"]) {
@@ -876,9 +937,10 @@ function registerIpcHandlers() {
         }
       }
 
-      // 2. Fetch progressive and full adaptive streams (1080p, 720p, 480p, 360p, 240p, 144p + Audio) from ANDROID_VR, ANDROID, IOS
+      // 2. Fetch progressive and full adaptive streams from IOS, ANDROID, and ANDROID_VR
+      // Priority: ANDROID provides reliable 206 progressive muxed (360p), IOS & ANDROID_VR provide HD adaptive (1080p, 720p, etc)
       for (const cl of [guestClient, activeClient]) {
-        for (const target of ["ANDROID_VR", "ANDROID", "IOS"]) {
+        for (const target of ["ANDROID", "IOS", "ANDROID_VR"]) {
           try {
             const res = await cl.actions.execute("/player", {
               videoId,
@@ -890,6 +952,10 @@ function registerIpcHandlers() {
               const sd = res.data.streamingData;
               if (!hlsUrl && sd.hlsManifestUrl) {
                 hlsUrl = sd.hlsManifestUrl;
+              }
+
+              if (sd.adaptiveFormats?.[0]?.approxDurationMs) {
+                approxDurationSec = Math.round(Number(sd.adaptiveFormats[0].approxDurationMs) / 1000);
               }
 
               // Muxed progressive formats (has both audio and video)
@@ -910,65 +976,88 @@ function registerIpcHandlers() {
                 }
               }
 
-              // Adaptive formats (1080p, 720p, 480p, 360p, 240p, 144p video + high quality audio)
+              // Adaptive formats with valid byte ranges for DASH playback
               for (const f of sd.adaptiveFormats || []) {
                 if (f.url) {
                   if (f.mimeType && f.mimeType.includes("video/mp4")) {
                     const q = f.qualityLabel || `${f.height}p`;
                     if (!videoStreams.some((v) => v.quality === q)) {
                       videoStreams.push({
+                        itag: f.itag,
                         quality: q,
                         height: f.height,
+                        width: f.width,
                         fps: f.fps || 30,
                         url: f.url,
                         mimeType: f.mimeType,
                         bitrate: f.bitrate,
+                        initRange: f.initRange,
+                        indexRange: f.indexRange,
                         muxed: false,
                       });
                     }
+                    if (f.initRange && f.indexRange && !rawAdaptiveVideoFormats.some((v) => v.itag === f.itag)) {
+                      rawAdaptiveVideoFormats.push(f);
+                    }
                   } else if (f.mimeType && f.mimeType.includes("audio/mp4")) {
-                    audioStreams.push({
-                      bitrate: f.bitrate,
-                      url: f.url,
-                      mimeType: f.mimeType,
-                    });
+                    if (!audioStreams.some((a) => a.url === f.url)) {
+                      audioStreams.push({
+                        itag: f.itag,
+                        bitrate: f.bitrate,
+                        url: f.url,
+                        mimeType: f.mimeType,
+                        initRange: f.initRange,
+                        indexRange: f.indexRange,
+                      });
+                    }
+                    if (f.initRange && f.indexRange && !rawAdaptiveAudioFormat) {
+                      rawAdaptiveAudioFormat = f;
+                    }
                   }
                 }
               }
             }
           } catch (e) {}
-          if (videoStreams.length > 0 && audioStreams.length > 0) break;
+          if (muxedStreams.length > 0 && videoStreams.length > 0 && audioStreams.length > 0) break;
         }
-        if (videoStreams.length > 0 && audioStreams.length > 0) break;
+        if (muxedStreams.length > 0 && videoStreams.length > 0 && audioStreams.length > 0) break;
       }
 
       // Sort formats by resolution / bitrate descending
       muxedStreams.sort((a, b) => (b.height || 0) - (a.height || 0));
       videoStreams.sort((a, b) => (b.height || 0) - (a.height || 0));
       audioStreams.sort((a, b) => (b.bitrate || 0) - (a.bitrate || 0));
+      rawAdaptiveVideoFormats.sort((a, b) => (b.height || 0) - (a.height || 0));
 
       const bestAudioStream = audioStreams[0]?.url || null;
+      // Direct progressive stream is guaranteed playable in plain HTML5 <video>
+      const bestDirectStream = muxedStreams[0]?.url || null;
 
-      if (videoStreams.length > 0) {
-        bestDirectStream = videoStreams[0].url;
-      } else if (muxedStreams.length > 0) {
-        bestDirectStream = muxedStreams[0].url;
+      // Generate DASH MPD XML if adaptive formats with ranges are available
+      let dashMpd = null;
+      if (rawAdaptiveVideoFormats.length > 0) {
+        dashMpd = generateDashMpd({
+          durationSec: approxDurationSec,
+          videoFormats: rawAdaptiveVideoFormats,
+          audioFormat: rawAdaptiveAudioFormat,
+        });
       }
 
-      if (!hlsUrl && !bestDirectStream && muxedStreams.length === 0 && videoStreams.length === 0) {
+      if (!dashMpd && !hlsUrl && !bestDirectStream && videoStreams.length === 0) {
         throw new Error("Unable to resolve playable stream formats.");
       }
 
-      logToFile(`Resolved stream for ${videoId}: ${videoStreams.length} adaptive video qualities (${videoStreams.map(v => v.quality).join(", ")}), ${muxedStreams.length} muxed, audio: ${Boolean(bestAudioStream)}`);
+      logToFile(`Resolved stream for ${videoId}: DASH=${Boolean(dashMpd)}, HLS=${Boolean(hlsUrl)}, ${videoStreams.length} adaptive video qualities (${videoStreams.map(v => v.quality).join(", ")}), ${muxedStreams.length} muxed progressive`);
 
       return {
         ok: true,
+        dashMpd,
         hlsUrl,
         muxedStreams,
         videoStreams,
         audioStream: bestAudioStream,
         audioUrl: bestAudioStream,
-        bestDirectStream: bestDirectStream || muxedStreams[0]?.url || null,
+        bestDirectStream: bestDirectStream || videoStreams[0]?.url || null,
       };
     } catch (err) {
       logToFile("Error getting video stream:", err.message);

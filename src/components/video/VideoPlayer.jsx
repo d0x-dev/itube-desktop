@@ -1,5 +1,6 @@
 import React, { useEffect, useRef, useState } from "react";
 import Hls from "hls.js";
+import dashjs from "dashjs";
 import {
   Play,
   Pause,
@@ -24,6 +25,8 @@ export default function VideoPlayer({
   const canvasRef = useRef(null);
   const containerRef = useRef(null);
   const hlsRef = useRef(null);
+  const dashRef = useRef(null);
+  const blobUrlRef = useRef(null);
   const fallbackToDirectRef = useRef(null);
 
   const [isPlaying, setIsPlaying] = useState(false);
@@ -73,82 +76,55 @@ export default function VideoPlayer({
         const streamData = await window.api?.video?.getStream({ videoId });
         if (!isMounted) return;
 
-        if (!streamData?.ok && !streamData?.bestDirectStream && !streamData?.hlsUrl) {
+        if (!streamData?.ok && !streamData?.bestDirectStream && !streamData?.hlsUrl && !streamData?.dashMpd) {
           throw new Error(streamData?.error || "Stream unavailable");
         }
 
         const video = videoRef.current;
         if (!video) return;
 
+        // Cleanup prior player instances
+        if (dashRef.current) {
+          dashRef.current.destroy();
+          dashRef.current = null;
+        }
+        if (blobUrlRef.current) {
+          URL.revokeObjectURL(blobUrlRef.current);
+          blobUrlRef.current = null;
+        }
         if (hlsRef.current) {
           hlsRef.current.destroy();
           hlsRef.current = null;
         }
 
         const fallbackToDirect = () => {
-          const qList = [];
-          const seen = new Set();
-          const audioUrl = streamData.audioUrl || streamData.audioStream || null;
-
-          // 1. Add all high-definition adaptive video streams (1080p, 720p, 480p, etc)
-          for (const v of streamData.videoStreams || []) {
-            const label = v.quality || `${v.height}p`;
-            if (!seen.has(label)) {
-              seen.add(label);
-              qList.push({
-                label,
-                height: v.height || parseInt(label) || 0,
-                url: v.url,
-                isAdaptive: Boolean(audioUrl),
-                audioUrl: audioUrl,
-              });
-            }
+          if (dashRef.current) {
+            dashRef.current.destroy();
+            dashRef.current = null;
+          }
+          if (hlsRef.current) {
+            hlsRef.current.destroy();
+            hlsRef.current = null;
           }
 
-          // 2. Add progressive muxed streams (e.g. 360p)
-          for (const m of streamData.muxedStreams || []) {
-            const label = m.quality || `${m.height}p`;
-            if (!seen.has(label)) {
-              seen.add(label);
-              qList.push({
-                label,
-                height: m.height || parseInt(label) || 0,
-                url: m.url,
-                isAdaptive: false,
-              });
+          const directUrl = streamData.bestDirectStream || streamData.muxedStreams?.[0]?.url;
+          if (directUrl && video) {
+            const qList = (streamData.muxedStreams || []).map((m) => ({
+              label: m.quality || `${m.height}p`,
+              height: m.height || 360,
+              url: m.url,
+              isAdaptive: false,
+            }));
+            if (qList.length === 0) {
+              qList.push({ label: "360p", height: 360, url: directUrl, isAdaptive: false });
             }
-          }
-
-          // Sort from highest resolution to lowest resolution
-          qList.sort((a, b) => (b.height || 0) - (a.height || 0));
-
-          if (qList.length > 0 && video) {
             setQualities(qList);
-            const chosen = qList[0]; // Choose highest quality available
-            setCurrentQuality(chosen.label);
-
-            video.src = chosen.url;
+            setCurrentQuality(qList[0].label);
+            setIsAdaptive(false);
+            video.src = directUrl;
+            video.muted = isMuted;
+            video.volume = isMuted ? 0 : volume;
             video.load();
-
-            if (chosen.isAdaptive && chosen.audioUrl && audioRef.current) {
-              setIsAdaptive(true);
-              video.muted = true;
-              audioRef.current.src = chosen.audioUrl;
-              audioRef.current.load();
-              audioRef.current.volume = isMuted ? 0 : volume;
-              audioRef.current.muted = isMuted;
-              audioRef.current.playbackRate = video.playbackRate;
-              audioRef.current.play().catch(() => {});
-            } else {
-              setIsAdaptive(false);
-              video.muted = isMuted;
-              video.volume = isMuted ? 0 : volume;
-              if (audioRef.current) {
-                audioRef.current.pause();
-                audioRef.current.src = "";
-              }
-            }
-
             video.play().catch(() => {
               video.muted = true;
               video.play().catch(() => {});
@@ -159,7 +135,67 @@ export default function VideoPlayer({
         };
         fallbackToDirectRef.current = fallbackToDirect;
 
-        if (streamData?.hlsUrl && Hls.isSupported()) {
+        // 1. DASH Adaptive Streaming (Highest Quality 1080p, 720p, 480p, etc.)
+        if (streamData?.dashMpd) {
+          const blob = new Blob([streamData.dashMpd], { type: "application/dash+xml" });
+          const mpdUrl = URL.createObjectURL(blob);
+          blobUrlRef.current = mpdUrl;
+
+          const player = dashjs.MediaPlayer().create();
+          dashRef.current = player;
+
+          player.updateSettings({
+            streaming: {
+              abr: {
+                autoSwitchBitrate: { video: true, audio: true },
+              },
+              buffer: {
+                bufferTimeAtTopQuality: 30,
+                stableBufferTime: 12,
+              },
+              retryAttempts: {
+                MPD: 2,
+                MediaSegment: 3,
+                InitializationSegment: 3,
+              },
+            },
+          });
+
+          player.initialize(video, mpdUrl, true);
+
+          player.on(dashjs.MediaPlayer.events.CAN_PLAY, () => {
+            if (isMounted) setIsLoading(false);
+          });
+
+          player.on(dashjs.MediaPlayer.events.STREAM_INITIALIZED, () => {
+            if (!isMounted) return;
+            const bitrates = player.getBitrateInfoListFor("video") || [];
+            const sorted = [...bitrates].sort((a, b) => (b.height || 0) - (a.height || 0));
+            const seen = new Set();
+            const qList = [];
+
+            for (const b of sorted) {
+              const label = `${b.height}p`;
+              if (!seen.has(label)) {
+                seen.add(label);
+                qList.push({
+                  label,
+                  height: b.height,
+                  bitrateIndex: b.qualityIndex,
+                });
+              }
+            }
+            setQualities(qList);
+            setCurrentQuality("auto");
+            setIsLoading(false);
+          });
+
+          player.on(dashjs.MediaPlayer.events.ERROR, (e) => {
+            console.warn("DASH error, falling back to direct stream:", e);
+            fallbackToDirect();
+          });
+        } else if (streamData?.hlsUrl && Hls.isSupported()) {
+          // 2. HLS Streaming (Live streams and VisionOS / iOS HLS)
           const hls = new Hls({
             enableWorker: true,
             lowLatencyMode: false,
@@ -170,6 +206,7 @@ export default function VideoPlayer({
           hls.attachMedia(video);
 
           hls.on(Hls.Events.MANIFEST_PARSED, (_, data) => {
+            if (!isMounted) return;
             const seen = new Set();
             const qList = [];
             const sorted = [...(data.levels || [])]
@@ -214,6 +251,7 @@ export default function VideoPlayer({
             }
           });
         } else {
+          // 3. Fallback to direct progressive stream
           fallbackToDirect();
         }
       } catch (err) {
@@ -228,12 +266,36 @@ export default function VideoPlayer({
 
     return () => {
       isMounted = false;
+      if (dashRef.current) {
+        dashRef.current.destroy();
+        dashRef.current = null;
+      }
+      if (blobUrlRef.current) {
+        URL.revokeObjectURL(blobUrlRef.current);
+        blobUrlRef.current = null;
+      }
       if (hlsRef.current) {
         hlsRef.current.destroy();
         hlsRef.current = null;
       }
     };
   }, [videoId]);
+
+  // Stall Watchdog: If buffering/waiting lasts > 4.5 seconds at 0:00, auto-fallback to progressive stream
+  useEffect(() => {
+    let stallTimer = null;
+    if (isLoading && currentTime === 0 && !playbackError) {
+      stallTimer = setTimeout(() => {
+        if (isLoading && currentTime === 0 && !playbackError) {
+          console.warn("Playback stall detected (>4.5s), triggering smooth progressive fallback");
+          fallbackToDirectRef.current?.();
+        }
+      }, 4500);
+    }
+    return () => {
+      if (stallTimer) clearTimeout(stallTimer);
+    };
+  }, [isLoading, currentTime, playbackError]);
 
   // Ambient lighting canvas animation
   useEffect(() => {
@@ -652,7 +714,13 @@ export default function VideoPlayer({
                 <div className="absolute bottom-10 right-0 bg-neutral-900/95 backdrop-blur-md rounded-xl p-1.5 border border-white/10 shadow-2xl flex flex-col gap-0.5 min-w-[110px] z-50 max-h-56 overflow-y-auto">
                   <button
                     onClick={() => {
-                      if (hlsRef.current) hlsRef.current.currentLevel = -1;
+                      if (dashRef.current) {
+                        dashRef.current.updateSettings({
+                          streaming: { abr: { autoSwitchBitrate: { video: true } } },
+                        });
+                      } else if (hlsRef.current) {
+                        hlsRef.current.currentLevel = -1;
+                      }
                       setCurrentQuality("auto");
                       setShowQualityMenu(false);
                     }}
@@ -666,38 +734,23 @@ export default function VideoPlayer({
                     <button
                       key={q.label}
                       onClick={() => {
-                        if (hlsRef.current) {
+                        if (dashRef.current) {
+                          dashRef.current.updateSettings({
+                            streaming: { abr: { autoSwitchBitrate: { video: false } } },
+                          });
+                          if (typeof q.bitrateIndex === "number") {
+                            dashRef.current.setQualityFor("video", q.bitrateIndex);
+                          }
+                        } else if (hlsRef.current) {
                           hlsRef.current.currentLevel = q.index;
                         } else if (q.url && videoRef.current) {
                           const v = videoRef.current;
-                          const a = audioRef.current;
                           const curr = v.currentTime || 0;
                           const wasPlaying = !v.paused;
 
                           v.src = q.url;
                           v.load();
                           v.currentTime = curr;
-
-                          if (q.isAdaptive && q.audioUrl && a) {
-                            setIsAdaptive(true);
-                            v.muted = true;
-                            a.src = q.audioUrl;
-                            a.load();
-                            a.currentTime = curr;
-                            a.volume = isMuted ? 0 : volume;
-                            a.muted = isMuted;
-                            a.playbackRate = v.playbackRate;
-                            if (wasPlaying) a.play().catch(() => {});
-                          } else {
-                            setIsAdaptive(false);
-                            v.muted = isMuted;
-                            v.volume = isMuted ? 0 : volume;
-                            if (a) {
-                              a.pause();
-                              a.src = "";
-                            }
-                          }
-
                           if (wasPlaying) v.play().catch(() => {});
                         }
                         setCurrentQuality(q.label);
