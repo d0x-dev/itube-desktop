@@ -21,6 +21,13 @@ let innertubeModule = null;
 async function getInnertube() {
   if (!innertubeModule) {
     innertubeModule = await import("youtubei.js");
+    if (innertubeModule?.Platform?.shim) {
+      innertubeModule.Platform.shim.eval = (data, env) => {
+        const code = typeof data === "object" && data.output ? data.output : data;
+        const fn = new Function(...Object.keys(env || {}), code);
+        return fn(...Object.values(env || {}));
+      };
+    }
   }
   return innertubeModule;
 }
@@ -172,7 +179,8 @@ async function getStreamClient() {
         if (Platform?.shim) {
           Platform.shim.eval = (data, env) => {
             const code = typeof data === "object" && data.output ? data.output : data;
-            return vm.runInNewContext(code, env || {});
+            const fn = new Function(...Object.keys(env || {}), code);
+            return fn(...Object.values(env || {}));
           };
         }
         streamClient = await Innertube.create();
@@ -199,7 +207,8 @@ function initYouTube(cookie = "") {
       if (Platform?.shim) {
         Platform.shim.eval = (data, env) => {
           const code = typeof data === "object" && data.output ? data.output : data;
-          return vm.runInNewContext(code, env || {});
+          const fn = new Function(...Object.keys(env || {}), code);
+          return fn(...Object.values(env || {}));
         };
       }
       yt = await Innertube.create({
@@ -236,6 +245,11 @@ function initYouTube(cookie = "") {
       } else {
         userProfile = { name: null, email: null, photo: null, isLoggedIn: false };
       }
+
+      if (mainWindow && !mainWindow.isDestroyed()) {
+        mainWindow.webContents.send("auth:changed", userProfile);
+      }
+
       return userProfile;
     } catch (err) {
       logToFile("Failed to initialize Innertube:", err.message);
@@ -588,6 +602,61 @@ function parseAnyVideo(item) {
   return null;
 }
 
+function extractRelatedVideos(node, list = [], seen = new Set()) {
+  if (!node || typeof node !== "object") return list;
+  if (Array.isArray(node)) {
+    for (const item of node) {
+      extractRelatedVideos(item, list, seen);
+    }
+    return list;
+  }
+
+  const vid = node.videoId || node.id || node.content_id;
+  const title =
+    node.title?.simpleText ||
+    node.title?.runs?.[0]?.text ||
+    node.title?.text ||
+    node.metadata?.title?.text ||
+    (typeof node.title === "string" ? node.title : null);
+
+  if (vid && typeof vid === "string" && vid.length === 11 && title && !seen.has(vid)) {
+    seen.add(vid);
+    const channel =
+      node.shortBylineText?.runs?.[0]?.text ||
+      node.ownerText?.runs?.[0]?.text ||
+      node.author?.name ||
+      node.metadata?.metadata?.metadata_rows?.[0]?.metadata_parts?.[0]?.text?.text ||
+      "";
+    const durSec =
+      Number(node.lengthInSeconds) ||
+      parseDurationSec(node.lengthText?.simpleText || node.lengthText?.runs?.[0]?.text || node.content_image?.overlays?.[0]?.badges?.[0]?.text);
+    const rawViews =
+      node.shortViewCountText?.simpleText ||
+      node.shortViewCountText?.runs?.[0]?.text ||
+      node.viewCountText?.simpleText ||
+      "";
+    const views = rawViews ? (rawViews.includes("view") ? rawViews : `${rawViews} views`) : "";
+    const thumbUrl =
+      node.thumbnail?.thumbnails?.[node.thumbnail?.thumbnails?.length - 1]?.url ||
+      cleanThumbnail(vid);
+
+    list.push({
+      id: vid,
+      title: String(title),
+      channel: String(channel),
+      thumbnail: cleanThumbnail(vid, thumbUrl),
+      duration: durSec,
+      views,
+    });
+  }
+
+  for (const key of Object.keys(node)) {
+    if (key === "parent" || key === "session") continue;
+    extractRelatedVideos(node[key], list, seen);
+  }
+  return list;
+}
+
 // ── IPC Handlers ─────────────────────────────────────────────────────────
 
 function registerIpcHandlers() {
@@ -615,7 +684,14 @@ function registerIpcHandlers() {
     mainWindow?.webContents.send("auth:changed", userProfile);
     return true;
   });
-  ipcMain.handle("auth:status", async () => userProfile);
+  ipcMain.handle("auth:status", async () => {
+    if (initPromise) {
+      try {
+        await initPromise;
+      } catch (e) {}
+    }
+    return userProfile;
+  });
   ipcMain.handle("auth:importCookie", async (_event, cookieStr) => {
     try {
       if (!cookieStr || !cookieStr.trim()) {
@@ -691,6 +767,34 @@ function registerIpcHandlers() {
         }
       } catch {}
 
+      // Fallback: If watch_next_feed is empty (e.g. getInfo threw and we fell back to getBasicInfo), query /next directly!
+      if (related.length === 0) {
+        try {
+          const nextRes = await client.actions.execute("/next", { videoId });
+          const extracted = extractRelatedVideos(nextRes.data);
+          for (const item of extracted) {
+            if (item.id !== videoId && !related.some((r) => r.id === item.id)) {
+              related.push(item);
+            }
+          }
+        } catch (e) {
+          logToFile("Failed to query /next for related videos:", e.message);
+        }
+      }
+
+      // Secondary fallback: YouTube search related to video title/author
+      if (related.length === 0 && (basic.title || basic.author)) {
+        try {
+          const searchRes = await client.search(basic.title || basic.author, { type: "video" });
+          for (const item of searchRes?.videos || searchRes?.results || []) {
+            const parsed = parseAnyVideo(item);
+            if (parsed && parsed.id !== videoId && !related.some((r) => r.id === parsed.id)) {
+              related.push(parsed);
+            }
+          }
+        } catch (e) {}
+      }
+
       return {
         ok: true,
         details: {
@@ -730,7 +834,7 @@ function registerIpcHandlers() {
     }
   });
 
-  // Video Streaming: Optimal Dual Strategy (VISIONOS/IOS for HLS + ANDROID for guaranteed direct muxed MP4)
+  // Video Streaming: Optimal Dual Strategy (VISIONOS/IOS for HLS + ANDROID for direct MP4 + Decipher for restricted)
   ipcMain.handle("video:getStream", async (_event, { videoId }) => {
     try {
       const sc = await getStreamClient();
@@ -785,33 +889,82 @@ function registerIpcHandlers() {
         logToFile("ANDROID client stream fetch error:", err.message);
       }
 
-      // 3. Fallback to general getInfo if neither succeeded
+      // 3. Robust fallback: Deciphering with authenticated / guest client for restricted videos
       if (!hlsUrl && !bestDirectStream) {
-        try {
-          const info = await sc.getInfo(videoId);
-          const sd = info.streaming_data;
-          if (sd) {
-            hlsUrl = sd.hls_manifest_url || null;
-            const formats = sd.formats || [];
-            for (const f of formats) {
-              if (f.url && f.mime_type && f.mime_type.includes("video")) {
-                muxedStreams.push({
-                  quality: f.quality_label || `${f.height}p`,
-                  height: f.height,
-                  fps: f.fps || 30,
-                  url: f.url,
-                  mimeType: f.mime_type,
-                  bitrate: f.bitrate,
-                  muxed: true,
-                });
+        logToFile(`Dual guest strategy returned no streams for ${videoId}. Trying decipher fallback...`);
+        const clientsToTry = [];
+        if (userProfile.isLoggedIn) {
+          clientsToTry.push(await getYT());
+        }
+        clientsToTry.push(sc);
+        if (!userProfile.isLoggedIn) {
+          clientsToTry.push(await getYT());
+        }
+
+        for (const activeClient of clientsToTry) {
+          try {
+            const info = await activeClient.getBasicInfo(videoId);
+            const sd = info?.streaming_data;
+            if (sd) {
+              if (sd.hls_manifest_url) {
+                hlsUrl = sd.hls_manifest_url;
+              }
+              const formats = sd.formats || [];
+              for (const f of formats) {
+                try {
+                  let streamUrl = f.url;
+                  if (!streamUrl && typeof f.decipher === "function") {
+                    streamUrl = await f.decipher(activeClient.session.player);
+                  }
+                  if (streamUrl) {
+                    muxedStreams.push({
+                      quality: f.quality_label || `${f.height}p`,
+                      height: f.height,
+                      fps: f.fps || 30,
+                      url: streamUrl,
+                      mimeType: f.mime_type || "video/mp4",
+                      bitrate: f.bitrate,
+                      muxed: true,
+                    });
+                  }
+                } catch (decErr) {
+                  logToFile("Decipher format error:", decErr.message);
+                }
+              }
+
+              if (muxedStreams.length === 0 && sd.adaptive_formats) {
+                for (const af of sd.adaptive_formats) {
+                  if (af.mime_type?.includes("video") && af.has_audio) {
+                    try {
+                      let u = af.url;
+                      if (!u && typeof af.decipher === "function") {
+                        u = await af.decipher(activeClient.session.player);
+                      }
+                      if (u) {
+                        muxedStreams.push({
+                          quality: af.quality_label || `${af.height}p`,
+                          height: af.height,
+                          fps: af.fps || 30,
+                          url: u,
+                          mimeType: af.mime_type,
+                          bitrate: af.bitrate,
+                          muxed: true,
+                        });
+                      }
+                    } catch (e) {}
+                  }
+                }
+              }
+
+              if (muxedStreams.length > 0) {
+                bestDirectStream = muxedStreams[0].url;
+                logToFile(`Successfully obtained ${muxedStreams.length} deciphered stream(s) for ${videoId}`);
+                break;
               }
             }
-            if (muxedStreams.length > 0) {
-              bestDirectStream = muxedStreams[0].url;
-            }
+          } catch (err) {
+            logToFile("Client getBasicInfo stream fallback error:", err.message);
           }
-        } catch (err) {
-          logToFile("getInfo fallback error:", err.message);
         }
       }
 
@@ -837,19 +990,42 @@ function registerIpcHandlers() {
   ipcMain.handle("video:getComments", async (_event, videoId) => {
     try {
       const client = await getYT();
-      const commentsData = await client.getComments(videoId);
-      const comments = (commentsData.contents || []).map((c) => ({
-        id: c.comment_id,
-        author: c.author?.name || "Viewer",
-        avatar: c.author?.thumbnails?.[0]?.url || null,
-        text: c.content?.toString() || "",
-        likes: c.like_count || 0,
-        published: c.published?.toString() || "",
-        replyCount: c.reply_count || 0,
-      }));
-      return { ok: true, comments };
+      let commentsData = null;
+      try {
+        commentsData = await client.getComments(videoId);
+      } catch (err) {
+        logToFile("client.getComments error:", err.message);
+        const msg = (err.message || "").toLowerCase();
+        if (msg.includes("not have any content") || msg.includes("disabled") || msg.includes("turned off")) {
+          return { ok: true, comments: [], commentsDisabled: true };
+        }
+        return { ok: true, comments: [], commentsDisabled: false };
+      }
+
+      const rawList = commentsData?.contents || [];
+      const comments = [];
+      for (const t of rawList) {
+        const c = t.comment || t;
+        const authorName = c.author?.name || c.author?.text || "Viewer";
+        const contentText = c.content?.toString() || c.text?.toString() || "";
+        const avatarUrl = c.author?.thumbnails?.[0]?.url || null;
+        const commentId = c.comment_id || c.id || String(Math.random());
+        if (contentText) {
+          comments.push({
+            id: commentId,
+            author: authorName,
+            avatar: avatarUrl,
+            text: contentText,
+            likes: c.like_count || 0,
+            published: c.published?.toString() || "",
+            replyCount: c.reply_count || 0,
+          });
+        }
+      }
+      return { ok: true, comments, commentsDisabled: false };
     } catch (err) {
-      return { ok: false, comments: [], error: err.message };
+      logToFile("Error getting comments:", err.message);
+      return { ok: true, comments: [], commentsDisabled: false };
     }
   });
 

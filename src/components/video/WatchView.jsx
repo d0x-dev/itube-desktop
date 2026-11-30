@@ -14,6 +14,8 @@ import {
 export default function WatchView({ videoId, onSelectVideo }) {
   const [details, setDetails] = useState(null);
   const [comments, setComments] = useState([]);
+  const [loadingComments, setLoadingComments] = useState(true);
+  const [commentsDisabled, setCommentsDisabled] = useState(false);
   const [isLiked, setIsLiked] = useState(false);
   const [isDescExpanded, setIsDescExpanded] = useState(false);
   const [isTheatre, setIsTheatre] = useState(false);
@@ -25,6 +27,8 @@ export default function WatchView({ videoId, onSelectVideo }) {
     if (!videoId) return;
     setDetails(null);
     setComments([]);
+    setLoadingComments(true);
+    setCommentsDisabled(false);
     setDownloadState(null);
 
     // Fetch video details
@@ -53,9 +57,19 @@ export default function WatchView({ videoId, onSelectVideo }) {
 
     // Fetch comments
     window.api?.video?.getComments(videoId).then((res) => {
-      if (res?.ok && res.comments) {
-        setComments(res.comments);
+      setLoadingComments(false);
+      if (res?.ok) {
+        if (res.commentsDisabled) {
+          setCommentsDisabled(true);
+          setComments([]);
+        } else if (res.comments) {
+          setComments(res.comments);
+        }
+      } else {
+        setComments([]);
       }
+    }).catch(() => {
+      setLoadingComments(false);
     });
 
     // Listen to download progress
@@ -249,8 +263,17 @@ export default function WatchView({ videoId, onSelectVideo }) {
           {/* Comments Panel */}
           {activeTab === "comments" && (
             <div className="flex flex-col gap-4 mt-2">
-              {comments.length === 0 ? (
-                <p className="text-white/40 text-sm italic">Loading comments...</p>
+              {loadingComments ? (
+                <div className="flex items-center gap-2 py-4 text-white/50 text-sm">
+                  <div className="w-4 h-4 border-2 border-red-500 border-t-transparent rounded-full animate-spin" />
+                  <span>Loading comments...</span>
+                </div>
+              ) : commentsDisabled ? (
+                <div className="py-6 text-center text-white/40 text-sm italic bg-white/5 rounded-xl border border-white/5">
+                  Comments are turned off for this video.
+                </div>
+              ) : comments.length === 0 ? (
+                <p className="text-white/40 text-sm italic py-4">No comments found.</p>
               ) : (
                 comments.map((c) => (
                   <div key={c.id} className="flex gap-3 text-sm">
@@ -314,39 +337,53 @@ export default function WatchView({ videoId, onSelectVideo }) {
         <div className="w-full lg:w-96 flex flex-col gap-3">
           <h3 className="text-sm font-bold text-white/90 tracking-wide uppercase px-1">Up Next</h3>
           <div className="flex flex-col gap-3">
-            {details?.related?.map((item) => (
-              <div
-                key={item.id}
-                onClick={() => onSelectVideo && onSelectVideo(item.id)}
-                className="flex gap-3 group p-2 rounded-xl hover:bg-white/10 transition-all cursor-pointer border border-transparent hover:border-white/5"
-              >
-                <div className="relative w-40 aspect-video rounded-lg overflow-hidden bg-neutral-800 flex-shrink-0 flex items-center justify-center">
-                  <img
-                    src={item.thumbnail || `https://i.ytimg.com/vi/${item.id}/hqdefault.jpg`}
-                    alt={item.title}
-                    referrerPolicy="no-referrer"
-                    onError={(e) => {
-                      e.target.onerror = null;
-                      e.target.src = `https://i.ytimg.com/vi/${item.id}/hqdefault.jpg`;
-                    }}
-                    className="w-full h-full object-cover group-hover:scale-105 transition-transform duration-300"
-                  />
-                  {item.duration > 0 && (
-                    <span className="absolute bottom-1 right-1 px-1.5 py-0.5 rounded bg-black/80 font-mono text-[10px] text-white">
-                      {Math.floor(item.duration / 60)}:
-                      {(item.duration % 60 < 10 ? "0" : "") + (item.duration % 60)}
-                    </span>
-                  )}
+            {!details ? (
+              Array.from({ length: 6 }).map((_, i) => (
+                <div key={i} className="flex gap-3 p-2 rounded-xl animate-pulse">
+                  <div className="w-40 aspect-video rounded-lg bg-white/5 flex-shrink-0" />
+                  <div className="flex-1 flex flex-col justify-center gap-2">
+                    <div className="h-3 bg-white/10 rounded w-5/6" />
+                    <div className="h-2.5 bg-white/5 rounded w-1/2" />
+                  </div>
                 </div>
-                <div className="flex flex-col justify-center min-w-0">
-                  <h4 className="text-xs font-semibold text-white line-clamp-2 group-hover:text-red-400 transition-colors">
-                    {item.title}
-                  </h4>
-                  <p className="text-[11px] text-white/60 truncate mt-1">{item.channel}</p>
-                  <p className="text-[10px] text-white/40 mt-0.5">{item.views}</p>
+              ))
+            ) : details.related?.length === 0 ? (
+              <p className="text-white/40 text-xs italic px-2">No related videos found.</p>
+            ) : (
+              details.related?.map((item) => (
+                <div
+                  key={item.id}
+                  onClick={() => onSelectVideo && onSelectVideo(item.id)}
+                  className="flex gap-3 group p-2 rounded-xl hover:bg-white/10 transition-all cursor-pointer border border-transparent hover:border-white/5"
+                >
+                  <div className="relative w-40 aspect-video rounded-lg overflow-hidden bg-neutral-800 flex-shrink-0 flex items-center justify-center">
+                    <img
+                      src={item.thumbnail || `https://i.ytimg.com/vi/${item.id}/hqdefault.jpg`}
+                      alt={item.title}
+                      referrerPolicy="no-referrer"
+                      onError={(e) => {
+                        e.target.onerror = null;
+                        e.target.src = `https://i.ytimg.com/vi/${item.id}/hqdefault.jpg`;
+                      }}
+                      className="w-full h-full object-cover group-hover:scale-105 transition-transform duration-300"
+                    />
+                    {item.duration > 0 && (
+                      <span className="absolute bottom-1 right-1 px-1.5 py-0.5 rounded bg-black/80 font-mono text-[10px] text-white">
+                        {Math.floor(item.duration / 60)}:
+                        {(item.duration % 60 < 10 ? "0" : "") + (item.duration % 60)}
+                      </span>
+                    )}
+                  </div>
+                  <div className="flex flex-col justify-center min-w-0">
+                    <h4 className="text-xs font-semibold text-white line-clamp-2 group-hover:text-red-400 transition-colors">
+                      {item.title}
+                    </h4>
+                    <p className="text-[11px] text-white/60 truncate mt-1">{item.channel}</p>
+                    <p className="text-[10px] text-white/40 mt-0.5">{item.views}</p>
+                  </div>
                 </div>
-              </div>
-            ))}
+              ))
+            )}
           </div>
         </div>
       </div>
