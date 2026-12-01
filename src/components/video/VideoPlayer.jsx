@@ -940,9 +940,7 @@ export default function VideoPlayer({
                   >
                     Auto
                   </button>
-                  {qualities.map((q) => {
-                    const detail = qualityDetails[q.label] || {};
-                    return (
+                  {qualities.map((q) => (
                       <button
                         key={q.label}
                         onClick={() => {
@@ -972,18 +970,13 @@ export default function VideoPlayer({
                           setCurrentQuality(q.label);
                           setShowQualityMenu(false);
                         }}
-                        className={`text-xs text-left px-3 py-1.5 rounded-md flex items-center justify-between gap-2 ${
+                        className={`text-xs text-left px-3 py-1.5 rounded-md ${
                           currentQuality === q.label ? "bg-red-600 text-white font-bold" : "hover:bg-white/10 text-white/80"
                         }`}
                       >
-                        <span>{q.label}</span>
-                        <span className="text-[10px] text-white/50 font-normal flex items-center gap-1.5">
-                          {detail.bitrate && <span>{detail.bitrate}</span>}
-                          {detail.codec && <span>• {detail.codec}</span>}
-                        </span>
+                        {q.label}
                       </button>
-                    );
-                  })}
+                  ))}
                 </div>
               )}
             </div>
