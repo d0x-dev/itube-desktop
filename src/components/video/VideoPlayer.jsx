@@ -54,6 +54,7 @@ export default function VideoPlayer({
   const blobUrlRef = useRef(null);
   const fallbackToDirectRef = useRef(null);
   const audioUrlRef = useRef(null);
+  const hasFallenBackRef = useRef(false);
 
   const [isPlaying, setIsPlaying] = useState(false);
   const [currentTime, setCurrentTime] = useState(0);
@@ -100,6 +101,7 @@ export default function VideoPlayer({
     setIsLoading(true);
     setPlaybackError(null);
     setCurrentTime(0);
+    hasFallenBackRef.current = false;
 
     let isMounted = true;
 
@@ -144,6 +146,17 @@ export default function VideoPlayer({
         }
 
         const fallbackToDirect = () => {
+          if (hasFallenBackRef.current) {
+            setIsLoading(false);
+            return;
+          }
+          hasFallenBackRef.current = true;
+
+          const resumeTime =
+            video && !isNaN(video.currentTime) && video.currentTime > 0.5
+              ? video.currentTime
+              : 0;
+
           if (dashRef.current) {
             dashRef.current.destroy();
             dashRef.current = null;
@@ -208,6 +221,16 @@ export default function VideoPlayer({
               video.muted = true;
               video.src = activeTarget.url;
               video.load();
+              video.addEventListener(
+                "loadedmetadata",
+                () => {
+                  if (resumeTime > 0 && videoRef.current) {
+                    videoRef.current.currentTime = resumeTime;
+                    if (audioRef.current) audioRef.current.currentTime = resumeTime;
+                  }
+                },
+                { once: true }
+              );
               video.play().then(() => {
                 a.play().catch(() => {});
               }).catch((err) => {
@@ -226,6 +249,15 @@ export default function VideoPlayer({
               video.muted = isMuted;
               video.volume = isMuted ? 0 : volume;
               video.load();
+              video.addEventListener(
+                "loadedmetadata",
+                () => {
+                  if (resumeTime > 0 && videoRef.current) {
+                    videoRef.current.currentTime = resumeTime;
+                  }
+                },
+                { once: true }
+              );
               video.play().catch((err) => {
                 if (err?.name === "NotAllowedError") {
                   video.muted = true;
@@ -549,18 +581,26 @@ export default function VideoPlayer({
     }
   };
 
-  const handleSeek = useCallback((e) => {
-    const rect = e.currentTarget.getBoundingClientRect();
-    const pos = (e.clientX - rect.left) / rect.width;
-    const newTime = pos * duration;
-    if (videoRef.current) {
+  const seekTo = useCallback((targetTime) => {
+    const maxDur = duration || videoRef.current?.duration || 0;
+    const newTime = Math.max(0, maxDur > 0 ? Math.min(maxDur, targetTime) : targetTime);
+    setCurrentTime(newTime);
+    if (dashRef.current && typeof dashRef.current.seek === "function") {
+      dashRef.current.seek(newTime);
+    } else if (videoRef.current) {
       videoRef.current.currentTime = newTime;
-      setCurrentTime(newTime);
       if (isAdaptive && audioRef.current) {
         audioRef.current.currentTime = newTime;
       }
     }
   }, [duration, isAdaptive]);
+
+  const handleSeek = useCallback((e) => {
+    const rect = e.currentTarget.getBoundingClientRect();
+    const pos = Math.max(0, Math.min(1, (e.clientX - rect.left) / rect.width));
+    const maxDur = duration || videoRef.current?.duration || 0;
+    seekTo(pos * maxDur);
+  }, [duration, seekTo]);
 
   const handleSeekHover = useCallback((e) => {
     if (!seekbarRef.current) return;
@@ -654,20 +694,20 @@ export default function VideoPlayer({
         togglePlay();
       } else if (e.key === "j") {
         e.preventDefault();
-        if (videoRef.current) videoRef.current.currentTime = Math.max(0, videoRef.current.currentTime - 10);
+        if (videoRef.current) seekTo(videoRef.current.currentTime - 10);
       } else if (e.key === "ArrowLeft") {
         e.preventDefault();
-        if (videoRef.current) videoRef.current.currentTime = Math.max(0, videoRef.current.currentTime - 5);
+        if (videoRef.current) seekTo(videoRef.current.currentTime - 5);
       } else if (e.key === "l") {
         e.preventDefault();
-        if (videoRef.current) videoRef.current.currentTime = Math.min(duration, videoRef.current.currentTime + 10);
+        if (videoRef.current) seekTo(videoRef.current.currentTime + 10);
       } else if (e.key === "ArrowRight") {
         e.preventDefault();
-        if (videoRef.current) videoRef.current.currentTime = Math.min(duration, videoRef.current.currentTime + 5);
+        if (videoRef.current) seekTo(videoRef.current.currentTime + 5);
       } else if (e.key >= "0" && e.key <= "9") {
         e.preventDefault();
         if (videoRef.current && duration > 0) {
-          videoRef.current.currentTime = duration * (parseInt(e.key, 10) / 10);
+          seekTo(duration * (parseInt(e.key, 10) / 10));
         }
       } else if (e.key === "f") {
         e.preventDefault();
@@ -705,7 +745,7 @@ export default function VideoPlayer({
     };
     window.addEventListener("keydown", handleKeyDown);
     return () => window.removeEventListener("keydown", handleKeyDown);
-  }, [duration, isPlaying, isMuted, onToggleTheatre, volume]);
+  }, [duration, isPlaying, isMuted, onToggleTheatre, volume, seekTo]);
 
   const formatTime = (sec) => {
     if (isNaN(sec) || sec < 0) return "0:00";
@@ -764,6 +804,14 @@ export default function VideoPlayer({
         onPlaying={() => {
           setIsLoading(false);
           setIsPlaying(true);
+          if (isAdaptive && audioRef.current) {
+            audioRef.current.muted = isMuted;
+            audioRef.current.volume = isMuted ? 0 : volume;
+            if (audioRef.current.paused) audioRef.current.play().catch(() => {});
+          } else if (videoRef.current) {
+            videoRef.current.muted = isMuted;
+            videoRef.current.volume = isMuted ? 0 : volume;
+          }
         }}
         onCanPlay={() => setIsLoading(false)}
         onError={() => {
