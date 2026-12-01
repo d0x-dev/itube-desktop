@@ -53,6 +53,7 @@ export default function VideoPlayer({
   const dashRef = useRef(null);
   const blobUrlRef = useRef(null);
   const fallbackToDirectRef = useRef(null);
+  const audioUrlRef = useRef(null);
 
   const [isPlaying, setIsPlaying] = useState(false);
   const [currentTime, setCurrentTime] = useState(0);
@@ -119,6 +120,7 @@ export default function VideoPlayer({
         // Fetch stream
         const streamData = await window.api?.video?.getStream({ videoId });
         if (!isMounted) return;
+        audioUrlRef.current = streamData?.audioUrl || streamData?.audioStream || null;
 
         if (!streamData?.ok && !streamData?.bestDirectStream && !streamData?.hlsUrl && !streamData?.dashMpd) {
           throw new Error(streamData?.error || "Stream unavailable");
@@ -153,24 +155,49 @@ export default function VideoPlayer({
 
           const directUrl = streamData.bestDirectStream || streamData.muxedStreams?.[0]?.url;
           if (directUrl && video) {
-            const qList = (streamData.muxedStreams || []).map((m) => ({
-              label: m.quality || `${m.height}p`,
-              height: m.height || 360,
-              url: m.url,
-              bitrate: m.bitrate,
-              codec: m.codec,
-              isAdaptive: false,
-            }));
+            const seenFallback = new Set();
+            const qList = [];
+
+            // Keep all HD adaptive video qualities available if audio stream exists
+            if (audioUrlRef.current && Array.isArray(streamData.videoStreams)) {
+              for (const v of streamData.videoStreams) {
+                const label = v.height ? `${v.height}p` : (v.quality || "720p");
+                if (v.url && !seenFallback.has(label)) {
+                  seenFallback.add(label);
+                  qList.push({
+                    label,
+                    height: v.height || 0,
+                    url: v.url,
+                    isAdaptive: true,
+                  });
+                }
+              }
+            }
+
+            // Add progressive muxed streams (e.g. 360p)
+            for (const m of streamData.muxedStreams || []) {
+              const label = m.height ? `${m.height}p` : (m.quality || "360p");
+              if (m.url && !seenFallback.has(label)) {
+                seenFallback.add(label);
+                qList.push({
+                  label,
+                  height: m.height || 360,
+                  url: m.url,
+                  isAdaptive: false,
+                });
+              }
+            }
+
+            qList.sort((a, b) => (b.height || 0) - (a.height || 0));
             if (qList.length === 0) {
               qList.push({ label: "360p", height: 360, url: directUrl, isAdaptive: false });
             }
+
             setQualities(qList);
-            setQualityDetails(
-              Object.fromEntries(qList.map(q => [q.label, { bitrate: q.bitrate, codec: q.codec }]))
-            );
-            setCurrentQuality(qList[0].label);
+            const activeMuxed = qList.find((q) => !q.isAdaptive) || qList[0];
+            setCurrentQuality(activeMuxed.label);
             setIsAdaptive(false);
-            video.src = directUrl;
+            video.src = activeMuxed.url;
             video.muted = isMuted;
             video.volume = isMuted ? 0 : volume;
             video.load();
@@ -393,16 +420,16 @@ export default function VideoPlayer({
     };
   }, [videoId]);
 
-  // Stall Watchdog: If buffering/waiting lasts > 4.5 seconds at 0:00, auto-fallback to progressive stream
+  // Stall Watchdog: If buffering/waiting lasts > 10 seconds at 0:00 with no data ready, auto-fallback to progressive stream
   useEffect(() => {
     let stallTimer = null;
     if (isLoading && currentTime === 0 && !playbackError) {
       stallTimer = setTimeout(() => {
-        if (isLoading && currentTime === 0 && !playbackError) {
-          console.warn("Playback stall detected (>4.5s), triggering smooth progressive fallback");
+        if (isLoading && currentTime === 0 && !playbackError && (!videoRef.current || videoRef.current.readyState < 2)) {
+          console.warn("Playback stall detected (>10s), triggering smooth progressive fallback");
           fallbackToDirectRef.current?.();
         }
-      }, 4500);
+      }, 10000);
     }
     return () => {
       if (stallTimer) clearTimeout(stallTimer);
@@ -962,10 +989,34 @@ export default function VideoPlayer({
                             const curr = v.currentTime || 0;
                             const wasPlaying = !v.paused;
 
-                            v.src = q.url;
-                            v.load();
-                            v.currentTime = curr;
-                            if (wasPlaying) v.play().catch(() => {});
+                            if (q.isAdaptive && audioUrlRef.current && audioRef.current) {
+                              setIsAdaptive(true);
+                              const a = audioRef.current;
+                              if (a.src !== audioUrlRef.current) {
+                                a.src = audioUrlRef.current;
+                                a.load();
+                              }
+                              a.currentTime = curr;
+                              a.muted = isMuted;
+                              a.volume = isMuted ? 0 : volume;
+                              v.muted = true;
+                              v.src = q.url;
+                              v.load();
+                              v.currentTime = curr;
+                              if (wasPlaying) {
+                                v.play().catch(() => {});
+                                a.play().catch(() => {});
+                              }
+                            } else {
+                              setIsAdaptive(false);
+                              if (audioRef.current) audioRef.current.pause();
+                              v.muted = isMuted;
+                              v.volume = isMuted ? 0 : volume;
+                              v.src = q.url;
+                              v.load();
+                              v.currentTime = curr;
+                              if (wasPlaying) v.play().catch(() => {});
+                            }
                           }
                           setCurrentQuality(q.label);
                           setShowQualityMenu(false);
