@@ -194,17 +194,46 @@ export default function VideoPlayer({
             }
 
             setQualities(qList);
-            const activeMuxed = qList.find((q) => !q.isAdaptive) || qList[0];
-            setCurrentQuality(activeMuxed.label);
-            setIsAdaptive(false);
-            video.src = activeMuxed.url;
-            video.muted = isMuted;
-            video.volume = isMuted ? 0 : volume;
-            video.load();
-            video.play().catch(() => {
+            const activeTarget = qList.find((q) => !q.isAdaptive) || qList[0];
+            setCurrentQuality(activeTarget.label);
+
+            if (activeTarget.isAdaptive && audioUrlRef.current && audioRef.current) {
+              setIsAdaptive(true);
+              const a = audioRef.current;
+              a.src = audioUrlRef.current;
+              a.muted = isMuted;
+              a.volume = isMuted ? 0 : volume;
+              a.load();
+
               video.muted = true;
-              video.play().catch(() => {});
-            });
+              video.src = activeTarget.url;
+              video.load();
+              video.play().then(() => {
+                a.play().catch(() => {});
+              }).catch((err) => {
+                if (err?.name === "NotAllowedError") {
+                  a.muted = true;
+                  setIsMuted(true);
+                  video.play().catch(() => {});
+                }
+              });
+            } else {
+              setIsAdaptive(false);
+              if (audioRef.current) {
+                audioRef.current.pause();
+              }
+              video.src = activeTarget.url;
+              video.muted = isMuted;
+              video.volume = isMuted ? 0 : volume;
+              video.load();
+              video.play().catch((err) => {
+                if (err?.name === "NotAllowedError") {
+                  video.muted = true;
+                  setIsMuted(true);
+                  video.play().catch(() => {});
+                }
+              });
+            }
           } else {
             setPlaybackError("Unable to play stream format.");
           }
@@ -236,6 +265,13 @@ export default function VideoPlayer({
               },
             },
           });
+
+          setIsAdaptive(false);
+          if (audioRef.current) {
+            audioRef.current.pause();
+          }
+          video.muted = isMuted;
+          video.volume = isMuted ? 0 : volume;
 
           player.initialize(video, mpdUrl, true);
 
@@ -553,6 +589,9 @@ export default function VideoPlayer({
     if (isAdaptive && audioRef.current) {
       audioRef.current.volume = val;
       audioRef.current.muted = val === 0;
+      if (val > 0 && videoRef.current && !videoRef.current.paused && audioRef.current.paused) {
+        audioRef.current.play().catch(() => {});
+      }
     }
   };
 
@@ -568,6 +607,9 @@ export default function VideoPlayer({
     }
     if (isAdaptive && audioRef.current) {
       audioRef.current.muted = nextMuted;
+      if (!nextMuted && videoRef.current && !videoRef.current.paused && audioRef.current.paused) {
+        audioRef.current.play().catch(() => {});
+      }
     }
   };
 
