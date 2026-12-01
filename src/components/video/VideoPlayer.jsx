@@ -1,4 +1,4 @@
-import React, { useEffect, useRef, useState } from "react";
+import React, { useEffect, useRef, useState, useCallback } from "react";
 import Hls from "hls.js";
 import dashjs from "dashjs";
 import {
@@ -6,6 +6,14 @@ import {
   Minimize,
   Tv,
   PictureInPicture,
+  HelpCircle,
+  Forward,
+  Rewind,
+  Volume2,
+  VolumeX,
+  Zap,
+  Menu,
+  X,
 } from "lucide-react";
 import {
   AndroidPlay as PlayIcon,
@@ -14,6 +22,21 @@ import {
   AndroidVolumeOff as VolumeOffIcon,
   SettingsPlayerIcon,
 } from "./PlayerActionIcons";
+
+const SPEED_OPTIONS = [0.25, 0.5, 0.75, 1, 1.25, 1.5, 1.75, 2];
+
+const KEYBOARD_SHORTCUTS = [
+  { key: "Space / K", action: "Play / Pause" },
+  { key: "J / ←", action: "Rewind 10s / 5s" },
+  { key: "L / →", action: "Forward 10s / 5s" },
+  { key: "0..9", action: "Seek to 0%..90%" },
+  { key: "F", action: "Fullscreen" },
+  { key: "T", action: "Theatre mode" },
+  { key: "M", action: "Mute / Unmute" },
+  { key: "↑ / ↓", action: "Volume up / down" },
+  { key: "C", action: "Toggle captions" },
+  { key: "Shift + ?", action: "Show shortcuts" },
+];
 
 export default function VideoPlayer({
   videoId,
@@ -49,8 +72,27 @@ export default function VideoPlayer({
   const [skipNotice, setSkipNotice] = useState(null);
   const [isLoading, setIsLoading] = useState(true);
   const [playbackError, setPlaybackError] = useState(null);
+  const [showShortcuts, setShowShortcuts] = useState(false);
+  const [qualityDetails, setQualityDetails] = useState({}); // Store bitrate/codec info per quality
+  const [hoveredTime, setHoveredTime] = useState(null); // For seekbar preview
+  const [showPiPMenu, setShowPiPMenu] = useState(false);
 
   const controlsTimeoutRef = useRef(null);
+  const seekbarRef = useRef(null);
+
+  // Handle PiP enter/exit events
+  useEffect(() => {
+    const handlePiPEnter = () => setShowPiPMenu(true);
+    const handlePiPLeave = () => setShowPiPMenu(false);
+
+    document.addEventListener("enterpictureinpicture", handlePiPEnter);
+    document.addEventListener("leavepictureinpicture", handlePiPLeave);
+
+    return () => {
+      document.removeEventListener("enterpictureinpicture", handlePiPEnter);
+      document.removeEventListener("leavepictureinpicture", handlePiPLeave);
+    };
+  }, []);
 
   useEffect(() => {
     if (!videoId) return;
@@ -115,12 +157,17 @@ export default function VideoPlayer({
               label: m.quality || `${m.height}p`,
               height: m.height || 360,
               url: m.url,
+              bitrate: m.bitrate,
+              codec: m.codec,
               isAdaptive: false,
             }));
             if (qList.length === 0) {
               qList.push({ label: "360p", height: 360, url: directUrl, isAdaptive: false });
             }
             setQualities(qList);
+            setQualityDetails(
+              Object.fromEntries(qList.map(q => [q.label, { bitrate: q.bitrate, codec: q.codec }]))
+            );
             setCurrentQuality(qList[0].label);
             setIsAdaptive(false);
             video.src = directUrl;
@@ -169,27 +216,82 @@ export default function VideoPlayer({
             if (isMounted) setIsLoading(false);
           });
 
-          player.on(dashjs.MediaPlayer.events.STREAM_INITIALIZED, () => {
-            if (!isMounted) return;
-            const bitrates = player.getBitrateInfoListFor("video") || [];
-            const sorted = [...bitrates].sort((a, b) => (b.height || 0) - (a.height || 0));
-            const seen = new Set();
-            const qList = [];
-
-            for (const b of sorted) {
-              const label = `${b.height}p`;
-              if (!seen.has(label)) {
-                seen.add(label);
-                qList.push({
+          // Pre-populate qualities immediately from streamData.videoStreams so menu is never stuck on Auto-only
+          if (Array.isArray(streamData.videoStreams) && streamData.videoStreams.length > 0) {
+            const seenPre = new Set();
+            const preQ = [];
+            const preDetails = {};
+            for (const v of streamData.videoStreams) {
+              const label = v.height ? `${v.height}p` : (v.quality || "360p");
+              if (!seenPre.has(label)) {
+                seenPre.add(label);
+                preQ.push({
                   label,
-                  height: b.height,
-                  bitrateIndex: b.qualityIndex,
+                  height: v.height || 0,
+                  repId: v.itag ? String(v.itag) : undefined,
+                  bitrate: v.bitrate,
+                  codec: v.mimeType?.split('codecs="')[1]?.split('"')[0] || "",
                 });
+                preDetails[label] = {
+                  bitrate: v.bitrate ? `${Math.round(v.bitrate / 1000)} kbps` : "—",
+                  codec: v.mimeType?.split('codecs="')[1]?.split('"')[0] || "—",
+                };
               }
             }
-            setQualities(qList);
-            setCurrentQuality("auto");
-            setIsLoading(false);
+            if (preQ.length > 0) {
+              setQualities(preQ);
+              setQualityDetails(preDetails);
+            }
+          }
+
+          player.on(dashjs.MediaPlayer.events.STREAM_INITIALIZED, () => {
+            if (!isMounted) return;
+            try {
+              const reps =
+                (typeof player.getRepresentationsByType === "function"
+                  ? player.getRepresentationsByType("video")
+                  : null) ||
+                (typeof player.getBitrateInfoListFor === "function"
+                  ? player.getBitrateInfoListFor("video")
+                  : null) ||
+                [];
+
+              const sorted = [...reps].sort((a, b) => (b.height || 0) - (a.height || 0));
+              const seen = new Set();
+              const qList = [];
+              const details = {};
+
+              for (const b of sorted) {
+                if (!b.height) continue;
+                const label = `${b.height}p`;
+                if (!seen.has(label)) {
+                  seen.add(label);
+                  const kbps = b.bitrateInKbit || (b.bandwidth ? Math.round(b.bandwidth / 1000) : b.bitrate ? Math.round(b.bitrate / 1000) : 0);
+                  const codec = b.codecs || b.codec || "";
+                  qList.push({
+                    label,
+                    height: b.height,
+                    repId: b.id,
+                    bitrateIndex: b.index ?? b.absoluteIndex ?? b.qualityIndex,
+                    bitrate: b.bandwidth || b.bitrate,
+                    codec,
+                  });
+                  details[label] = {
+                    bitrate: kbps ? `${kbps} kbps` : "—",
+                    codec: codec || "—",
+                  };
+                }
+              }
+              if (qList.length > 0) {
+                setQualities(qList);
+                setQualityDetails(details);
+              }
+              setCurrentQuality("auto");
+            } catch (err) {
+              console.warn("Failed to read DASH representations:", err);
+            } finally {
+              setIsLoading(false);
+            }
           });
 
           player.on(dashjs.MediaPlayer.events.ERROR, (e) => {
@@ -211,6 +313,7 @@ export default function VideoPlayer({
             if (!isMounted) return;
             const seen = new Set();
             const qList = [];
+            const details = {};
             const sorted = [...(data.levels || [])]
               .map((l, i) => ({ ...l, originalIndex: i }))
               .sort((a, b) => b.height - a.height);
@@ -223,10 +326,17 @@ export default function VideoPlayer({
                   index: l.originalIndex,
                   label,
                   height: l.height,
+                  bitrate: l.bitrate,
+                  codec: l.codec,
                 });
+                details[label] = {
+                  bitrate: l.bitrate ? `${Math.round(l.bitrate / 1000)} kbps` : "—",
+                  codec: l.codec || "—",
+                };
               }
             }
             setQualities(qList);
+            setQualityDetails(details);
             setCurrentQuality("auto");
             video.play().catch(() => {
               video.muted = true;
@@ -376,7 +486,7 @@ export default function VideoPlayer({
     }
   };
 
-  const handleSeek = (e) => {
+  const handleSeek = useCallback((e) => {
     const rect = e.currentTarget.getBoundingClientRect();
     const pos = (e.clientX - rect.left) / rect.width;
     const newTime = pos * duration;
@@ -387,7 +497,19 @@ export default function VideoPlayer({
         audioRef.current.currentTime = newTime;
       }
     }
-  };
+  }, [duration, isAdaptive]);
+
+  const handleSeekHover = useCallback((e) => {
+    if (!seekbarRef.current) return;
+    const rect = seekbarRef.current.getBoundingClientRect();
+    const pos = (e.clientX - rect.left) / rect.width;
+    const newTime = pos * duration;
+    setHoveredTime(newTime);
+  }, [duration]);
+
+  const handleSeekHoverLeave = useCallback(() => {
+    setHoveredTime(null);
+  }, []);
 
   const handleVolumeChange = (e) => {
     const val = parseFloat(e.target.value);
@@ -461,26 +583,60 @@ export default function VideoPlayer({
       if (e.key === " " || e.key === "k") {
         e.preventDefault();
         togglePlay();
-      } else if (e.key === "j" || e.key === "ArrowLeft") {
+      } else if (e.key === "j") {
         e.preventDefault();
-        if (videoRef.current) videoRef.current.currentTime = Math.max(0, videoRef.current.currentTime - (e.key === "j" ? 10 : 5));
-      } else if (e.key === "l" || e.key === "ArrowRight") {
+        if (videoRef.current) videoRef.current.currentTime = Math.max(0, videoRef.current.currentTime - 10);
+      } else if (e.key === "ArrowLeft") {
         e.preventDefault();
-        if (videoRef.current) videoRef.current.currentTime = Math.min(duration, videoRef.current.currentTime + (e.key === "l" ? 10 : 5));
+        if (videoRef.current) videoRef.current.currentTime = Math.max(0, videoRef.current.currentTime - 5);
+      } else if (e.key === "l") {
+        e.preventDefault();
+        if (videoRef.current) videoRef.current.currentTime = Math.min(duration, videoRef.current.currentTime + 10);
+      } else if (e.key === "ArrowRight") {
+        e.preventDefault();
+        if (videoRef.current) videoRef.current.currentTime = Math.min(duration, videoRef.current.currentTime + 5);
+      } else if (e.key >= "0" && e.key <= "9") {
+        e.preventDefault();
+        if (videoRef.current && duration > 0) {
+          videoRef.current.currentTime = duration * (parseInt(e.key, 10) / 10);
+        }
       } else if (e.key === "f") {
         e.preventDefault();
         toggleFullscreen();
       } else if (e.key === "m") {
         e.preventDefault();
         toggleMute();
+      } else if (e.key === "ArrowUp") {
+        e.preventDefault();
+        const newVol = Math.min(1, volume + 0.05);
+        setVolume(newVol);
+        if (videoRef.current) videoRef.current.volume = newVol;
+        if (audioRef.current) audioRef.current.volume = newVol;
+      } else if (e.key === "ArrowDown") {
+        e.preventDefault();
+        const newVol = Math.max(0, volume - 0.05);
+        setVolume(newVol);
+        if (videoRef.current) videoRef.current.volume = newVol;
+        if (audioRef.current) audioRef.current.volume = newVol;
       } else if (e.key === "t" && onToggleTheatre) {
         e.preventDefault();
         onToggleTheatre();
+      } else if (e.key === "?" && e.shiftKey) {
+        e.preventDefault();
+        setShowShortcuts(true);
+      } else if (e.key === "c") {
+        e.preventDefault();
+        if (videoRef.current && videoRef.current.textTracks) {
+          const tracks = videoRef.current.textTracks;
+          for (let i = 0; i < tracks.length; i++) {
+            tracks[i].mode = tracks[i].mode === "showing" ? "hidden" : "showing";
+          }
+        }
       }
     };
     window.addEventListener("keydown", handleKeyDown);
     return () => window.removeEventListener("keydown", handleKeyDown);
-  }, [duration, isPlaying, isMuted, onToggleTheatre]);
+  }, [duration, isPlaying, isMuted, onToggleTheatre, volume]);
 
   const formatTime = (sec) => {
     if (isNaN(sec) || sec < 0) return "0:00";
@@ -492,6 +648,13 @@ export default function VideoPlayer({
     }
     return `${m}:${s < 10 ? "0" : ""}${s}`;
   };
+
+  // Calculate segment positions for seekbar
+  const segmentMarkers = segments.map((seg) => ({
+    start: (seg.startSec / (duration || 1)) * 100,
+    end: (seg.endSec / (duration || 1)) * 100,
+    category: seg.category,
+  }));
 
   return (
     <div
@@ -599,11 +762,24 @@ export default function VideoPlayer({
           showControls ? "opacity-100 pointer-events-auto" : "opacity-0 pointer-events-none"
         }`}
       >
-        {/* Interactive Seekbar with Chapter Markers */}
+        {/* Interactive Seekbar with Chapter & SponsorBlock Markers */}
         <div
+          ref={seekbarRef}
           className="relative w-full h-2 group/seek hover:h-3.5 bg-white/20 rounded-full cursor-pointer mb-3 transition-all"
           onClick={handleSeek}
+          onMouseMove={handleSeekHover}
+          onMouseLeave={handleSeekHoverLeave}
         >
+          {/* SponsorBlock segments (colored markers on seekbar) */}
+          {segmentMarkers.map((seg, idx) => (
+            <div
+              key={idx}
+              className="absolute top-0 bottom-0 bg-yellow-500/60 pointer-events-none"
+              style={{ left: `${seg.start}%`, width: `${seg.end - seg.start}%` }}
+              title={seg.category}
+            />
+          ))}
+
           {/* Progress fill */}
           <div
             className="absolute left-0 top-0 bottom-0 bg-red-600 rounded-full group-hover/seek:bg-red-500 transition-all"
@@ -620,10 +796,20 @@ export default function VideoPlayer({
             <div
               key={idx}
               title={ch.title}
-              className="absolute top-0 bottom-0 w-0.5 bg-black/60 pointer-events-none"
+              className="absolute top-0 bottom-0 w-0.5 bg-white/60 pointer-events-none"
               style={{ left: `${(ch.startSec / (duration || 1)) * 100}%` }}
             />
           ))}
+
+          {/* Hover preview timestamp */}
+          {hoveredTime !== null && (
+            <div
+              className="absolute bottom-full left-0 mb-1 -translate-x-1/2 px-2 py-1 bg-neutral-900/95 backdrop-blur-md rounded text-xs font-mono text-white shadow-lg pointer-events-none z-10"
+              style={{ left: `calc(${(hoveredTime / (duration || 1)) * 100}%)` }}
+            >
+              {formatTime(hoveredTime)}
+            </div>
+          )}
         </div>
 
         {/* Controls Toolbar */}
@@ -638,13 +824,33 @@ export default function VideoPlayer({
               {isPlaying ? <PauseIcon size={20} /> : <PlayIcon size={20} />}
             </button>
 
+            <button
+              onClick={() => {
+                if (videoRef.current) videoRef.current.currentTime = Math.max(0, videoRef.current.currentTime - 10);
+              }}
+              className="p-2 hover:bg-white/10 rounded-full transition-colors hidden sm:flex"
+              title="Rewind 10s (j)"
+            >
+              <Rewind size={18} />
+            </button>
+
+            <button
+              onClick={() => {
+                if (videoRef.current) videoRef.current.currentTime = Math.min(duration, videoRef.current.currentTime + 10);
+              }}
+              className="p-2 hover:bg-white/10 rounded-full transition-colors hidden sm:flex"
+              title="Forward 10s (l)"
+            >
+              <Forward size={18} />
+            </button>
+
             <div className="flex items-center gap-2 group/vol">
               <button
                 onClick={toggleMute}
                 className="p-2 hover:bg-white/10 rounded-full transition-colors"
                 title={isMuted ? "Unmute (m)" : "Mute (m)"}
               >
-                {isMuted || volume === 0 ? <VolumeOffIcon size={20} /> : <VolumeUpIcon size={20} />}
+                {isMuted || volume === 0 ? <VolumeX size={20} /> : <Volume2 size={20} />}
               </button>
               <input
                 type="range"
@@ -664,7 +870,7 @@ export default function VideoPlayer({
             </div>
           </div>
 
-          {/* Right: Quality, Speed, Theatre, PiP, Fullscreen */}
+          {/* Right: Quality, Speed, Theatre, PiP, Fullscreen, Shortcuts */}
           <div className="flex items-center gap-1">
             {/* Speed Selector */}
             <div className="relative">
@@ -672,6 +878,7 @@ export default function VideoPlayer({
                 onClick={() => {
                   setShowSpeedMenu(!showSpeedMenu);
                   setShowQualityMenu(false);
+                  setShowShortcuts(false);
                 }}
                 className="px-2 py-1 text-xs font-semibold hover:bg-white/10 rounded-md transition-colors"
                 title="Playback speed"
@@ -680,7 +887,7 @@ export default function VideoPlayer({
               </button>
               {showSpeedMenu && (
                 <div className="absolute bottom-10 right-0 bg-neutral-900/95 backdrop-blur-md rounded-xl p-1.5 border border-white/10 shadow-2xl flex flex-col gap-0.5 min-w-[90px] z-50">
-                  {[0.25, 0.5, 0.75, 1, 1.25, 1.5, 1.75, 2].map((s) => (
+                  {SPEED_OPTIONS.map((s) => (
                     <button
                       key={s}
                       onClick={() => {
@@ -700,12 +907,13 @@ export default function VideoPlayer({
               )}
             </div>
 
-            {/* Quality Selector */}
+            {/* Quality Selector with Bitrate/Codec Info */}
             <div className="relative">
               <button
                 onClick={() => {
                   setShowQualityMenu(!showQualityMenu);
                   setShowSpeedMenu(false);
+                  setShowShortcuts(false);
                 }}
                 className="p-2 hover:bg-white/10 rounded-full transition-colors"
                 title="Resolution"
@@ -713,7 +921,7 @@ export default function VideoPlayer({
                 <SettingsPlayerIcon size={18} />
               </button>
               {showQualityMenu && (
-                <div className="absolute bottom-10 right-0 bg-neutral-900/95 backdrop-blur-md rounded-xl p-1.5 border border-white/10 shadow-2xl flex flex-col gap-0.5 min-w-[110px] z-50 max-h-56 overflow-y-auto">
+                <div className="absolute bottom-10 right-0 bg-neutral-900/95 backdrop-blur-md rounded-xl p-1.5 border border-white/10 shadow-2xl flex flex-col gap-0.5 min-w-[150px] z-50 max-h-72 overflow-y-auto">
                   <button
                     onClick={() => {
                       if (dashRef.current) {
@@ -732,39 +940,50 @@ export default function VideoPlayer({
                   >
                     Auto
                   </button>
-                  {qualities.map((q) => (
-                    <button
-                      key={q.label}
-                      onClick={() => {
-                        if (dashRef.current) {
-                          dashRef.current.updateSettings({
-                            streaming: { abr: { autoSwitchBitrate: { video: false } } },
-                          });
-                          if (typeof q.bitrateIndex === "number") {
-                            dashRef.current.setQualityFor("video", q.bitrateIndex);
-                          }
-                        } else if (hlsRef.current) {
-                          hlsRef.current.currentLevel = q.index;
-                        } else if (q.url && videoRef.current) {
-                          const v = videoRef.current;
-                          const curr = v.currentTime || 0;
-                          const wasPlaying = !v.paused;
+                  {qualities.map((q) => {
+                    const detail = qualityDetails[q.label] || {};
+                    return (
+                      <button
+                        key={q.label}
+                        onClick={() => {
+                          if (dashRef.current) {
+                            dashRef.current.updateSettings({
+                              streaming: { abr: { autoSwitchBitrate: { video: false } } },
+                            });
+                            if (q.repId && typeof dashRef.current.setRepresentationForTypeById === "function") {
+                              dashRef.current.setRepresentationForTypeById("video", q.repId, true);
+                            } else if (typeof q.bitrateIndex === "number" && typeof dashRef.current.setRepresentationForTypeByIndex === "function") {
+                              dashRef.current.setRepresentationForTypeByIndex("video", q.bitrateIndex, true);
+                            } else if (typeof q.bitrateIndex === "number" && typeof dashRef.current.setQualityFor === "function") {
+                              dashRef.current.setQualityFor("video", q.bitrateIndex);
+                            }
+                          } else if (hlsRef.current) {
+                            hlsRef.current.currentLevel = q.index;
+                          } else if (q.url && videoRef.current) {
+                            const v = videoRef.current;
+                            const curr = v.currentTime || 0;
+                            const wasPlaying = !v.paused;
 
-                          v.src = q.url;
-                          v.load();
-                          v.currentTime = curr;
-                          if (wasPlaying) v.play().catch(() => {});
-                        }
-                        setCurrentQuality(q.label);
-                        setShowQualityMenu(false);
-                      }}
-                      className={`text-xs text-left px-3 py-1.5 rounded-md ${
-                        currentQuality === q.label ? "bg-red-600 text-white font-bold" : "hover:bg-white/10 text-white/80"
-                      }`}
-                    >
-                      {q.label}
-                    </button>
-                  ))}
+                            v.src = q.url;
+                            v.load();
+                            v.currentTime = curr;
+                            if (wasPlaying) v.play().catch(() => {});
+                          }
+                          setCurrentQuality(q.label);
+                          setShowQualityMenu(false);
+                        }}
+                        className={`text-xs text-left px-3 py-1.5 rounded-md flex items-center justify-between gap-2 ${
+                          currentQuality === q.label ? "bg-red-600 text-white font-bold" : "hover:bg-white/10 text-white/80"
+                        }`}
+                      >
+                        <span>{q.label}</span>
+                        <span className="text-[10px] text-white/50 font-normal flex items-center gap-1.5">
+                          {detail.bitrate && <span>{detail.bitrate}</span>}
+                          {detail.codec && <span>• {detail.codec}</span>}
+                        </span>
+                      </button>
+                    );
+                  })}
                 </div>
               )}
             </div>
@@ -797,9 +1016,68 @@ export default function VideoPlayer({
             >
               {isFullscreen ? <Minimize size={18} /> : <Maximize size={18} />}
             </button>
+
+            {/* Keyboard Shortcuts */}
+            <div className="relative">
+              <button
+                onClick={() => setShowShortcuts(!showShortcuts)}
+                className="p-2 hover:bg-white/10 rounded-full transition-colors"
+                title="Keyboard shortcuts (Shift+?)"
+              >
+                <HelpCircle size={18} />
+              </button>
+              {showShortcuts && (
+                <div className="absolute bottom-10 right-0 bg-neutral-900/95 backdrop-blur-md rounded-2xl p-4 border border-white/10 shadow-2xl min-w-[280px] z-50 animate-in fade-in zoom-in-95 duration-150">
+                  <div className="flex items-center justify-between mb-3">
+                    <h4 className="text-sm font-bold text-white">Keyboard Shortcuts</h4>
+                    <button
+                      onClick={() => setShowShortcuts(false)}
+                      className="p-1.5 hover:bg-white/10 rounded-lg text-white/50 transition-colors"
+                    >
+                      <X size={16} />
+                    </button>
+                  </div>
+                  <div className="grid grid-cols-2 gap-2 text-xs">
+                    {KEYBOARD_SHORTCUTS.map((s, i) => (
+                      <div key={i} className="flex items-center justify-between py-1 px-2 rounded-lg hover:bg-white/5">
+                        <kbd className="font-mono bg-white/10 px-1.5 py-0.5 rounded text-white/80 text-[10px]">{s.key}</kbd>
+                        <span className="text-white/70 ml-2 text-left">{s.action}</span>
+                      </div>
+                    ))}
+                  </div>
+                </div>
+              )}
+            </div>
           </div>
         </div>
       </div>
+
+      {/* SponsorBlock Visual Legend (when hovering seekbar) */}
+      {segments.length > 0 && showControls && (
+        <div className="absolute bottom-20 left-4 right-4 z-30 flex flex-wrap gap-2 justify-center pointer-events-none">
+          {["sponsor", "selfpromo", "interaction", "intro", "outro", "preview", "music_offtopic", "poi_highlight", "filler"].map((cat) => {
+            const hasSeg = segments.some(s => s.category === cat);
+            if (!hasSeg) return null;
+            const colors = {
+              sponsor: "bg-yellow-500",
+              selfpromo: "bg-orange-500",
+              interaction: "bg-purple-500",
+              intro: "bg-blue-500",
+              outro: "bg-green-500",
+              preview: "bg-pink-500",
+              music_offtopic: "bg-red-500",
+              poi_highlight: "bg-teal-500",
+              filler: "bg-gray-500",
+            };
+            return (
+              <div key={cat} className="flex items-center gap-1.5 px-2.5 py-1 rounded-full bg-black/60 backdrop-blur-sm border border-white/10 text-xs">
+                <span className={`w-2 h-2 rounded ${colors[cat] || "bg-white/50"}`} />
+                <span className="text-white/80 capitalize">{cat.replace("_", " ")}</span>
+              </div>
+            );
+          })}
+        </div>
+      )}
     </div>
   );
 }
