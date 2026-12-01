@@ -26,6 +26,8 @@ export function initializeBrowserApi() {
       getDetails: desktopRequired,
       getStream: desktopRequired,
       getComments: async () => ({ ok: true, comments: [] }),
+      recordWatch: async () => true,
+      toggleLike: async () => true,
     },
     shorts: {
       getFeed: async () => ({ ok: true, shorts: [] }),
@@ -44,9 +46,22 @@ export function initializeBrowserApi() {
     },
     library: {
       get: async () => ({ history: [], likedVideos: [], playlists: [] }),
+      getHistory: async () => ({ ok: true, videos: [] }),
+      getLiked: async () => ({ ok: true, videos: [] }),
+      getWatchLater: async () => ({ ok: true, videos: [] }),
+      getSubscribedChannels: async () => ({ ok: true, channels: [] }),
       addToHistory: async () => true,
       clearHistory: async () => true,
       toggleLike: async () => true,
+    },
+    channel: {
+      getDetails: async () => ({ ok: false, error: "Desktop required" }),
+    },
+    playlist: {
+      getDetails: async () => ({ ok: false, error: "Desktop required" }),
+    },
+    album: {
+      getDetails: async () => ({ ok: false, error: "Desktop required" }),
     },
     download: {
       start: desktopRequired,
